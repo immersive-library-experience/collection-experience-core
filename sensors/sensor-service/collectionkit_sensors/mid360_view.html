@@ -1,0 +1,192 @@
+<!doctype html><html lang="nl"><head><meta charset="utf-8"><title>Mid-360</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f3f5f7;--panel:#fff;--ink:#16202a;--mute:#5f6b78;--line:#d5dbe1;--glass:#3b6fb6;--screen:#16202a;
+--fg:#e0473a;--bg-pt:#b8c1cb;--user:#e0473a;--other:#2b8a6e;--ray:#e0a21a;--zone:#3b6fb6;--ok:#2b8a6e;--warn:#c07a00}
+@media (prefers-color-scheme:dark){:root{--bg:#11161c;--panel:#1a2129;--ink:#e6ebf0;--mute:#93a0ad;--line:#2c3742;
+--glass:#6d9fe0;--screen:#e6ebf0;--fg:#ff6b5e;--bg-pt:#3f4b57;--user:#ff6b5e;--other:#4cc19c;--ray:#f0b93a;--zone:#6d9fe0;--ok:#4cc19c;--warn:#f0b93a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,Segoe UI,sans-serif}
+header{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line)}
+h1{font-size:16px;margin:0}.stat{color:var(--mute);font-variant-numeric:tabular-nums}.bad{color:var(--fg);font-weight:600}.good{color:var(--ok);font-weight:600}
+a{color:var(--glass)}
+#big{display:flex;gap:18px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line)}
+#status{font-size:40px;font-weight:700;letter-spacing:.02em;min-width:7em}
+.meter{width:220px}.meter .bar{height:14px;background:var(--line);border-radius:3px;position:relative;overflow:hidden}
+.meter .fill{position:absolute;left:0;top:0;bottom:0;background:var(--glass)}.meter .mark{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--ink)}
+.meter label{display:block;font-size:12px}
+.chip{padding:3px 8px;border-radius:12px;border:1px solid var(--line);font-size:13px}
+main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,1fr);gap:12px;padding:12px 16px}
+@media (max-width:1200px){main{grid-template-columns:1fr 1fr}}@media (max-width:800px){main{grid-template-columns:1fr}}
+section{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px}
+h2{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);margin:0 0 8px}
+canvas{width:100%;display:block}
+#events{font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--mute);margin:8px 0 0;padding:0;list-style:none;min-height:6em}
+.panel{margin-top:12px}.hidden{display:none}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+button{font:inherit;padding:4px 10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:4px;cursor:pointer}
+button:hover{border-color:var(--glass)}button:focus-visible{outline:2px solid var(--glass);outline-offset:1px}
+button.on{background:var(--glass);color:#fff;border-color:var(--glass)}button:disabled{opacity:.45;cursor:default}
+input[type=number]{width:6em;font:inherit}label{color:var(--mute)}input[type=range]{width:140px}
+.hint{color:var(--mute);font-size:12px}pre{white-space:pre-wrap;font:12px/1.4 ui-monospace,Consolas,monospace;margin:4px 0}
+#strip{height:22px;width:100%}
+</style></head><body>
+<header><h1>Mid-360</h1><span class="stat" id="src"></span><span class="stat" id="eng"></span><a href="regie">regie &rarr;</a><a href="afstel">afstellen &rarr;</a></header>
+<div id="big"><div id="status">-</div>
+<div class="meter"><label>duw (extensie &minus; laagste) tegen <span id="pushNeed"></span></label><div class="bar"><div class="fill" id="pushFill"></div><div class="mark" style="left:66%"></div></div></div>
+<div class="meter"><label>terug (los) tegen <span id="relNeed"></span></label><div class="bar"><div class="fill" id="relFill"></div><div class="mark" style="left:66%"></div></div></div>
+<span class="chip" id="depth">diepte -</span><span class="chip" id="camchip">camera -</span><span class="chip" id="who">-</span>
+<canvas id="strip" width="600" height="22" title="de laatste 5 s: hand, duw, vast, zoom"></canvas></div>
+<main>
+<section><h2>Van boven &mdash; scherm boven, de kamer of straat naar beneden</h2><canvas id="top" width="760" height="560"></canvas>
+<ul id="events"></ul></section>
+<section><h2>Scherm vanaf de persoon</h2><canvas id="front" width="600" height="420"></canvas>
+<div class="panel" id="calib"><h2>Cursor ijken</h2>
+<div class="row"><button id="cal">ijken</button><button id="calundo">punt terug</button><button id="calfit">pas toe</button><button id="calsave">opslaan in config</button></div>
+<p class="hint" id="calinfo"></p></div>
+<div class="panel"><h2>Montage</h2>
+<div class="row"><button id="mfit">vloer en aanrakingen fitten</button><button id="msave" disabled>opslaan</button><button id="mclear">weg</button><button id="bgreset">leer de kamer opnieuw</button></div>
+<p class="hint" id="minfo">Script 'montage' op de regiepagina: sta op, vuist op het midden van het scherm, vuist op de rechterbovenhoek. Daarna fitten.</p></div>
+<div class="panel"><h2>Opname</h2>
+<div class="row"><button id="rec">opname starten</button><span class="stat" id="recinfo"></span></div></div>
+<div class="panel"><h2>Dichtheid</h2>
+<div class="row"><button id="thin">etalagedichtheid</button><span class="stat" id="thininfo"></span></div>
+<p class="hint">Aan het bureau zit je dichter bij de lidar dan een voorbijganger bij de etalage: een wijzende arm krijgt ongeveer 2&times; zoveel punten. Uitgedund ziet de dienst wat hij in de etalage zou zien. De opname bewaart altijd alle punten; omschakelen kan niet tijdens een opname.</p></div>
+<div class="panel hidden" id="sim"><h2>Simulatie</h2>
+<div class="row" id="scen"></div>
+<div class="row"><button id="pause">pauze</button><button id="manual">eigen bezoeker</button><button id="seated">zittend</button>
+<label>x <input type="range" id="mx" min="-2" max="2" step="0.05" value="0"></label>
+<label>afstand <input type="range" id="my" min="0.5" max="4" step="0.05" value="1.4"></label></div>
+<p class="hint">Eigen bezoeker: wijs met de muis op het scherm; ingedrukt houden = duwen, slepen = door de tijd bladeren, loslaten = terug. Met Shift wijst de linkerarm gespiegeld mee: samen duwen en uit elkaar slepen = zoomen.</p></div>
+</section>
+<section><h2>Camera</h2><canvas id="cam" width="600" height="340"></canvas>
+<p class="hint" id="camlegend"><span style="color:var(--glass);font-weight:700">○</span> oog en <span style="color:var(--glass);font-weight:700">+</span> lidarhand van de gebruiker (projectie; blauw: wijst, <span style="color:var(--mute);font-weight:700">grijs</span>: wijst niet, met de reden; ▸ op de rand: buiten beeld) · lijn schouder → hand · <span style="color:var(--mute);font-weight:700">○</span> schouder zonder arm (hand in rust: geen lidarhand) · <span style="color:var(--ray)">▢</span> uitsnede · <span style="color:var(--fg)">●</span> vingertop/pols · <span style="color:var(--other)">●</span> overige keypoints<span id="camerr"></span></p>
+<p class="hint" id="caminfo"></p>
+<div class="panel"><h2>Camera ijken</h2>
+<div class="row"><button id="ccon">verzamelen</button><button id="ccfit">fit</button><label><input type="checkbox" id="ccfocal"> ook brandpuntsafstand</label><label><input type="checkbox" id="cchead" checked> alleen hoofden</label>
+<label>meetlint camera&ndash;lidar <input type="number" id="cctape" step="0.01" min="0" placeholder="m"></label></div>
+<div class="row"><button id="cclag">vertraging (zwaai)</button><button id="ccsave">opslaan</button><button id="ccclear">wissen</button></div>
+<p class="hint" id="ccinfo">Script 'ijken-camera' op de regiepagina: tien handhoudingen op twee afstanden, twee keer het hoofd, en een langzame zwaai. Verzamelen staat aan tijdens het script.</p></div>
+</section></main>
+<script>
+const C=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const $=id=>document.getElementById(id);
+const top_=$("top"),tc=top_.getContext("2d"),front=$("front"),fc=front.getContext("2d"),camc=$("cam"),cc=camc.getContext("2d");
+let S=null,P=[],manual=false,seated=false,down=false,M={x:0,y:1.4,right:{mode:"rest",u:.5,v:.5},left:{mode:"rest",u:.5,v:.5}};
+const img=new Image();let imgOk=false;img.onload=()=>{imgOk=true};img.onerror=()=>{imgOk=false};
+function T(x,y){const r=S.roi,w=top_.width,h=top_.height,s=Math.min((w-20)/(r.x[1]-r.x[0]),(h-20)/(r.y[1]-Math.min(0,r.y[0])));
+return [10+(x-r.x[0])*s,10+(y-Math.min(0,r.y[0]))*s,s]}
+function drawTop(){const c=tc;c.clearRect(0,0,top_.width,top_.height);const sc=S.screen,z=S.zone;
+let [x0,y0,s]=T(-z.halfWidth,z.yMin),[x1,y1]=T(z.halfWidth,z.yMax);c.setLineDash([5,4]);c.strokeStyle=C("--zone");c.lineWidth=1;c.strokeRect(x0,y0,x1-x0,y1-y0);c.setLineDash([]);
+const [g0,gy]=T(S.roi.x[0],0),[g1]=T(S.roi.x[1],0);c.strokeStyle=C("--glass");c.lineWidth=2;c.beginPath();c.moveTo(g0,gy);c.lineTo(g1,gy);c.stroke();
+const [s0]=T(sc.x0,0),[s1]=T(sc.x1,0);c.strokeStyle=C("--screen");c.lineWidth=6;c.beginPath();c.moveTo(s0,gy);c.lineTo(s1,gy);c.stroke();
+const m=S.mount.t,[lx,ly]=T(m[0],m[1]);c.fillStyle=C("--glass");c.fillRect(lx-5,ly-5,10,10);
+for(const p of P){const [px,py]=T(p[0],p[1]);c.fillStyle=p[3]?C("--fg"):C("--bg-pt");const r=p[3]?2:1.2;c.fillRect(px-r/2,py-r/2,r,r)}
+for(const t of S.tracks){const [px,py]=T(t.x,t.y);c.strokeStyle=t.user?C("--user"):C("--other");c.lineWidth=2;c.beginPath();c.arc(px,py,0.22*s,0,7);c.stroke();
+c.fillStyle=c.strokeStyle;c.font="12px system-ui";c.fillText(`#${t.id}${t.height?" "+t.height.toFixed(2)+" m":""}`,px+0.25*s,py-4);
+for(const a of t.arms){const [ax,ay]=T(a.shoulder[0],a.shoulder[1]),[hx,hy]=T(a.hand[0],a.hand[1]);c.lineWidth=3;c.beginPath();c.moveTo(ax,ay);c.lineTo(hx,hy);c.stroke();
+if(a.uv&&t.eye){const gx=sc.x0+a.uv[0]*(sc.x1-sc.x0),[ex,ey]=T(t.eye[0],t.eye[1]),[qx,qy]=T(gx,0);c.strokeStyle=C("--ray");c.lineWidth=1;c.setLineDash([3,3]);c.beginPath();c.moveTo(ex,ey);c.lineTo(qx,qy);c.stroke();c.setLineDash([]);c.strokeStyle=t.user?C("--user"):C("--other")}}}
+if(S.sim)for(const p of S.sim.persons){const [px,py]=T(p.x,p.y);c.strokeStyle=C("--mute");c.lineWidth=1;c.beginPath();c.arc(px,py,4,0,7);c.stroke()}}
+function F(u,v){const w=front.width,h=front.height,sc=S.screen,ar=(sc.x1-sc.x0)/(sc.z1-sc.z0);let W=w-40,H=W/ar;if(H>h-90){H=h-90;W=H*ar}
+return [20+(w-40-W)/2+u*W,20+(h-90-H)/2+v*H,W,H]}
+function drawFront(){const c=fc;c.clearRect(0,0,front.width,front.height);const [x,y,W,H]=F(0,0);
+c.strokeStyle=C("--screen");c.lineWidth=2;c.strokeRect(x,y,W,H);c.lineWidth=1;c.beginPath();c.moveTo(x+W/2,y);c.lineTo(x+W/2,y+H);c.moveTo(x,y+H/2);c.lineTo(x+W,y+H/2);c.stroke();
+const A=S.arms;for(const a of A.arms){if(!a.uv)continue;const [px,py]=F(a.uv[0],a.uv[1]);c.fillStyle=a.primary?C("--user"):C("--other");
+c.beginPath();c.arc(px,py,a.pushed?11:7,0,7);c.fill();if(a.pushed){c.strokeStyle=c.fillStyle;c.lineWidth=2;c.beginPath();c.arc(px,py,16,0,7);c.stroke()}}
+for(const t of S.tracks)for(const a of t.arms){if(!a.uv)continue;const [px,py]=F(a.uv[0],a.uv[1]);c.strokeStyle=C("--ray");c.lineWidth=1;c.strokeRect(px-3,py-3,6,6)}
+if(S.calib.on)for(const [u,v] of S.calib.samples){const [px,py]=F(u,v);c.strokeStyle=C("--glass");c.lineWidth=2;c.beginPath();c.moveTo(px-7,py-7);c.lineTo(px+7,py+7);c.moveTo(px+7,py-7);c.lineTo(px-7,py+7);c.stroke()}
+const CU=S.cursors||{};for(const [src,col] of [["lidar","#3b7dd8"],["camera","#e8892b"]]){const k=CU[src];if(!k)continue;const [px,py]=F(k.uv[0],k.uv[1]);
+c.strokeStyle=col;c.lineWidth=CU.driver===src?4:2;c.beginPath();c.arc(px,py,14,0,7);c.stroke()}
+if(CU.s3){const [px,py]=F(CU.s3.uv[0],CU.s3.uv[1]);c.strokeStyle="#2e9e5b";c.lineWidth=3;c.beginPath();c.arc(px,py,9,0,7);c.stroke()}
+if(CU.touch){const [px,py]=F(CU.touch.uv[0],CU.touch.uv[1]);c.strokeStyle="#c0392b";c.lineWidth=2;c.beginPath();c.moveTo(px-8,py-8);c.lineTo(px+8,py+8);c.moveTo(px+8,py-8);c.lineTo(px-8,py+8);c.stroke()}
+if(S.take&&S.take.target){const [px,py]=F(S.take.target[0],S.take.target[1]);c.strokeStyle=C("--ok");c.lineWidth=2;c.beginPath();c.arc(px,py,10,0,7);c.stroke()}
+if(S.sim&&S.sim.persons)for(const p of S.sim.persons)for(const arm of [p.right,p.left])if(arm.mode!=="rest"){const [px,py]=F(arm.u,arm.v);c.strokeStyle=C("--mute");c.beginPath();c.moveTo(px-6,py);c.lineTo(px+6,py);c.moveTo(px,py-6);c.lineTo(px,py+6);c.stroke()}
+c.fillStyle=C("--mute");c.font="12px system-ui";c.fillText(`cursor ${A.cursor?A.cursor.map(v=>v.toFixed(2)).join(", "):"-"}${A.grabbed?"  vast (slepen)":""}${A.zoom?"  zoomen":""} · stuurt: ${S.driver==="camera"?"camera":"lidar"}`,x,y+H+16);
+const cs=S.cursors||{},one=(n,k)=>k?`${n} ${k.uv.map(v=>v.toFixed(2)).join(", ")}${k.spread!=null?` (${k.still?"stil":"beweegt"} ${Math.round(k.spread*100)} %)`:""}`:`${n} -`;
+c.fillStyle="#3b7dd8";c.fillText("○ "+one("lidar",cs.lidar),x,y+H+32);c.fillStyle="#e8892b";c.fillText("○ "+one("camera",cs.camera),x+W/2,y+H+32);
+if(S.s3){c.fillStyle="#2e9e5b";c.fillText(cs.s3?`● S3 ${cs.s3.uv.map(v=>v.toFixed(2)).join(", ")}${cs.s3.n>1?` (${cs.s3.n} aanrakingen)`:""}`:(S.s3.ok?"● S3: geen aanraking":"● S3 niet bereikbaar"),x,y+H+48)}
+if(cs.touch){c.fillStyle="#c0392b";c.fillText(`✕ aangeraakt ${cs.touch.uv.map(v=>v.toFixed(2)).join(", ")}`,x+W/2,y+H+48)}}
+function drawCam(){const c=cc,w=camc.width,h=camc.height;c.clearRect(0,0,w,h);const K=S.cam;if(!K){c.fillStyle=C("--mute");c.font="13px system-ui";c.fillText(S.camera?"nog geen beeld":"geen camera",10,20);return}
+const s=Math.min(w/K.w,h/K.h),ox=(w-K.w*s)/2,oy=(h-K.h*s)/2;
+if(S.camera&&S.camera.preview&&imgOk)c.drawImage(img,ox,oy,K.w*s,K.h*s);else{c.strokeStyle=C("--line");c.strokeRect(ox,oy,K.w*s,K.h*s)}
+if(K.crop){c.strokeStyle=C("--ray");c.lineWidth=1;c.strokeRect(ox+K.crop[0]*s,oy+K.crop[1]*s,(K.crop[2]-K.crop[0])*s,(K.crop[3]-K.crop[1])*s)}
+for(const p of K.persons)for(const [n,j] of Object.entries(p)){if(j[2]<0.3)continue;c.fillStyle=(n.endsWith("index")||n.endsWith("wrist"))?C("--fg"):C("--other");c.beginPath();c.arc(ox+j[0]*s,oy+j[1]*s,3,0,7);c.fill()}
+// the user's lidar body (Titus 21-10): the eye, per arm shoulder -> hand; blue when it points, grey with the reason
+// when not; a hand outside the image sits as an arrow on the edge with how far out. For a pointing hand in the image,
+// the distance to the nearest camera fingertip: the projection's error as Titus judges it by eye
+const tips=[];for(const p of K.persons)for(const [n,j] of Object.entries(p))if(n.endsWith("index")&&j[2]>=0.3)tips.push(j);const errs=[];let outside=0;
+const L=K.lidarSkeleton,P=q=>[ox+q[0]*s,oy+q[1]*s],inside=q=>q[0]>=0&&q[0]<=K.w&&q[1]>=0&&q[1]<=K.h;
+if(L){c.font="11px system-ui";
+// both shoulders whenever there is a body (Titus 22-10): open while no arm hangs on it, filled by the arm below
+const SH=(L.shoulders||[]).filter(q=>q&&inside(q));c.strokeStyle=C("--mute");c.lineWidth=1.5;
+if(SH.length===2){const [ax,ay]=P(SH[0]),[bx,by]=P(SH[1]);c.beginPath();c.moveTo(ax,ay);c.lineTo(bx,by);c.stroke()}
+if(L.eye&&inside(L.eye)){const [ex,ey]=P(L.eye);for(const q of SH){const [sx,sy]=P(q);c.lineWidth=1;c.beginPath();c.moveTo(ex,ey);c.lineTo(sx,sy);c.stroke()}}
+for(const q of SH){const [sx,sy]=P(q);c.lineWidth=1.5;c.beginPath();c.arc(sx,sy,4,0,7);c.stroke()}
+for(const a of L.arms){if(!a.hand)continue;const col=a.pointing?C("--glass"):C("--mute");c.strokeStyle=col;c.fillStyle=col;
+if(!inside(a.hand)){outside++;const e=[Math.min(Math.max(a.hand[0],0),K.w),Math.min(Math.max(a.hand[1],0),K.h)],[X,Y]=P(e),dx=a.hand[0]-e[0],dy=a.hand[1]-e[1],n=Math.hypot(dx,dy),ux=dx/n,uy=dy/n;
+c.beginPath();c.moveTo(X,Y);c.lineTo(X-10*ux-5*uy,Y-10*uy+5*ux);c.lineTo(X-10*ux+5*uy,Y-10*uy-5*ux);c.closePath();c.fill();
+c.fillText(`${Math.round(n)} px buiten beeld`,Math.min(X+8,ox+K.w*s-110),Math.max(Y-12,oy+12));continue}
+const [X,Y]=P(a.hand);if(a.shoulder){const [sx,sy]=P(a.shoulder);c.lineWidth=a.pointing?3:1.5;c.beginPath();c.moveTo(sx,sy);c.lineTo(X,Y);c.stroke();c.beginPath();c.arc(sx,sy,4,0,7);c.fill()}
+c.lineWidth=2;c.beginPath();c.moveTo(X-7,Y);c.lineTo(X+7,Y);c.moveTo(X,Y-7);c.lineTo(X,Y+7);c.stroke();
+if(!a.pointing){if(a.why)c.fillText(a.why,X+9,Y+14);continue}
+if(tips.length){const [x,y]=a.hand,t=tips.reduce((p,q)=>Math.hypot(q[0]-x,q[1]-y)<Math.hypot(p[0]-x,p[1]-y)?q:p),d=Math.hypot(t[0]-x,t[1]-y);errs.push(Math.round(d));
+c.setLineDash([3,3]);c.lineWidth=1;c.beginPath();c.moveTo(X,Y);c.lineTo(ox+t[0]*s,oy+t[1]*s);c.stroke();c.setLineDash([]);c.fillText(`${Math.round(d)} px`,X+9,Y-6)}}
+if(L.eye&&inside(L.eye)){const [ex,ey]=P(L.eye);c.strokeStyle=C("--glass");c.lineWidth=2;c.beginPath();c.arc(ex,ey,7,0,7);c.stroke()}}
+$("camerr").textContent=(errs.length?` · wijzend plusje → dichtstbijzijnde vingertop: ${errs.join(", ")} px (van ${K.w} breed)`:"")+(outside?` · ${outside} lidarhand${outside>1?"en":""} buiten beeld`:"")}
+function drawStrip(){const c=$("strip").getContext("2d"),w=$("strip").width,h=$("strip").height;c.clearRect(0,0,w,h);const st=S.strip;if(!st.length)return;const t1=st[st.length-1][0],t0=t1-5;
+const rows=[[1,"--other"],[2,"--ray"],[3,"--user"],[4,"--glass"]];rows.forEach(([k,col],i)=>{c.fillStyle=C(col);for(const r of st)if(r[k])c.fillRect((r[0]-t0)/5*w,i*5+1,3,4)})}
+function status(){const A=S.arms,s=$("status");let txt="GEEN BEZOEKER",cls="";
+const u=S.tracks.find(t=>t.user);if(u){if(A.zoom)txt="ZOOMT";else if(A.grabbed)txt="VAST";else if(A.present)txt="WIJST";else{const seen=A.seen||[];txt=seen.length?"GEEN ARM: "+seen[0].why:"GEEN ARM"}}
+s.textContent=txt;const p=A.arms.find(a=>a.primary)||A.arms[0];const need=S.gestures.pushDelta,rel=S.gestures.releaseDelta;
+$("pushNeed").textContent=need.toFixed(2)+" m";$("relNeed").textContent=rel.toFixed(2)+" m";
+$("pushFill").style.width=p?Math.min(100,Math.max(0,(p.extension-p.extLow)/need*66))+"%":"0%";
+$("relFill").style.width=p&&p.pushed&&p.peak!=null?Math.min(100,Math.max(0,(p.peak-p.extension)/rel*66))+"%":"0%";
+const F=S.fusion;let d="diepte: lidar";if(F&&S.driver==="camera"){const a=(F.arms||[]).find(a=>a.hand)||{};d=`diepte ${a.depthSource||"-"}${a.depthAge!=null?" "+a.depthAge.toFixed(2)+" s":""}`;$("depth").className="chip"+(a.depthSource==="held"&&a.depthAge>0.2?" bad":"")}else $("depth").className="chip";$("depth").textContent=d;
+const cam=S.camera;$("camchip").textContent=cam?`camera ${cam.alive?"":"stil · "}${cam.detect2s!=null?Math.round(cam.detect2s*100)+" % gevonden":"-"} · ${cam.fps} fps${cam.captureFps!=null?` (camera ${cam.captureFps})`:""}${cam.captureFps!=null&&cam.captureFps>0&&cam.captureFps<25?" ⚠":""} · ${cam.model}${cam.otherDevice?` · ⚠ ander apparaat (${cam.otherDevice.size.join("x")}, geijkt ${cam.otherDevice.calibrated.join("x")}): cameralaag uit`:""}`:"geen camera";
+$("who").textContent=u?`bezoeker #${u.id} ${u.height?u.height.toFixed(2)+" m":""}${S.tracks.length>1?" · niet jij? er is nog iemand":""}`:"-"}
+function panels(){const K=S.calib,f=v=>v.toFixed(2);$("cal").classList.toggle("on",K.on);$("calsave").disabled=!K.canSave||!K.result;
+$("calinfo").textContent=!K.on?"Laat iemand naar een punt wijzen dat op het scherm te vinden is en klik hier op datzelfde punt zodra de cursor stilstaat. Vijf punten, dan 'pas toe'. Nu: oog "+f(K.body.eyeForward)+" m voor de hoofdas, "+f(K.body.eyeBelowTop)+" m onder de kruin, hand "+f(K.body.handDrop)+" m lager."
+:`${K.samples.length} punt${K.samples.length===1?"":"en"} · ${K.ready?"er wijst iemand: klik het punt aan":"wacht tot er iemand wijst"}`+(K.result?` · fout ${K.result.before} → ${K.result.after}`:"");
+const M2=S.mountfit;$("msave").disabled=!M2||!M2.fov.ok;
+$("minfo").textContent=M2?`vloer: sensor ${M2.fit.height.toFixed(2)} m hoog, kanteling ${M2.fit.tiltDeg.toFixed(1)}° (op uit ${M2.up}), ${M2.fit.inliers} punten${M2.fit.below?` · LET OP: ${M2.fit.below} punten ónder dit vlak, waarschijnlijk niet de vloer`:""} · ${M2.positioned?"plaats en richting uit de aanrakingen":"zonder aanrakingen: alleen hoogte en kanteling"}${M2.screen?` · scherm ${(M2.screen.x1-M2.screen.x0).toFixed(2)} x ${(M2.screen.z1-M2.screen.z0).toFixed(2)} m`:""} · dekking ${M2.fov.ok?"goed":"NIET: "+M2.fov.reasons.join("; ")}`:`aanrakingen: ${S.touches.length?S.touches.join(", "):"nog geen"} · montage ${S.mountHash}`;
+const R=S.recording;$("rec").textContent=R?"opname stoppen":"opname starten";$("rec").classList.toggle("on",!!R);
+$("recinfo").textContent=R?`${R.folder.split(/[\\/]/).pop()} · ${R.since.toFixed(0)} s · ${R.sizeMb} MB${R.take?" · take: "+R.take.label:""}`:"";
+const Q=S.camcal;$("ccon").classList.toggle("on",Q.on);
+$("ccinfo").textContent=`${Q.samples} punten (hand ${Q.byKind.index}, hoofd ${Q.byKind.head})${Q.rms!=null?` · rms ${Q.rms} px ${JSON.stringify(Q.rmsByKind)} (verschuiving, geen keuring)`:""}${Q.checks&&Q.checks.tapeNote?" · "+Q.checks.tapeNote:""}${Q.checks&&Q.checks.camera?" · camera op "+Q.checks.camera.join(", "):""}${Q.latencyS!=null?" · vertraging "+Q.latencyS+" s":""}${Q.note?" · "+Q.note:""}`;
+const cam=S.camera;$("caminfo").textContent=cam?`${cam.rotation} · ${cam.costMs} ms · ${cam.persons} personen · drops ${cam.drops} · heropend ${cam.reopens}${cam.lastError?" · "+cam.lastError:""}${S.projection?` · projectie ${S.projection.valid?"geldig":"NIET geldig voor deze montage"}`:" · nog geen projectie"}`:"";
+$("thin").classList.toggle("on",S.thin<1);$("thin").disabled=!!S.recording;$("thininfo").textContent=S.thin<1?`${Math.round(S.thin*100)} % van de punten`:"alle punten";
+const sim=$("sim");sim.classList.toggle("hidden",!S.sim);if(S.sim){$("pause").classList.toggle("on",S.sim.paused);document.querySelectorAll("#scen button").forEach(b=>b.classList.toggle("on",b.dataset.n===S.sim.scenario))}}
+function draw(){const s=S.source,e=S.engage;$("src").innerHTML=`${s.sender||"geen bron"} &middot; ${S.fps} fps &middot; ${s.points} punten${S.thin<1?" ("+Math.round(S.thin*100)+" % gebruikt)":""} &middot; ${S.stepMs} ms`+(s.alive?"":" &middot; <span class=bad>stil</span>")+(S.learning?" &middot; leert de kamer":"")+(S.room&&S.room.suspectNow!=null&&S.room.suspectNow>=S.room.suspectAt?` &middot; <span class=bad>de kamer bevat iets op hoofdhoogte (${S.room.suspectNow}): was er iemand in beeld bij het leren? stap uit beeld en reset de kamer</span>`:"")+(S.room&&S.room.restored?" &middot; kamer overgenomen":"")+(s.badCrc?` &middot; <span class=bad>${s.badCrc} CRC-fouten</span>`:"")+(S.imu&&S.imu.alive?" &middot; IMU":"");
+$("eng").textContent=`${e.state}${e.user>=0?" · bezoeker "+e.user:""}${S.presence?"":" · aanwezigheid via de radars"}`;
+drawTop();drawFront();drawCam();drawStrip();status();panels();$("events").innerHTML=S.events.slice().reverse().map(v=>`<li>${v[0].toFixed(1)} s ${v[1]} ${JSON.stringify(v[2])}</li>`).join("")}
+async function post(p,b){const r=await fetch(p,{method:"POST",body:JSON.stringify(b||{})});if(!r.ok){let m=r.statusText;try{m=(await r.json()).error||m}catch(e){}alert(m)}return r}
+const SCEN=["walk","approach","point","browse","zoom","demo","point-seated","browse-seated","zoom-seated"];const sc=$("scen");
+for(const n of SCEN){const b=document.createElement("button");b.textContent=n;b.dataset.n=n;b.onclick=()=>post("sim/scenario?name="+n);sc.appendChild(b)}
+{const b=document.createElement("button");b.textContent="leeg";b.onclick=()=>post("sim/scenario?name=");sc.appendChild(b)}
+$("pause").onclick=()=>post("sim/pause");
+$("cal").onclick=()=>post("calibrate/on");$("calundo").onclick=()=>post("calibrate/undo");$("calfit").onclick=()=>post("calibrate/fit");$("calsave").onclick=()=>post("calibrate/save");
+$("mfit").onclick=()=>post("mount/fit");$("msave").onclick=()=>{if(confirm("Nieuwe montage opslaan? De kamer wordt opnieuw geleerd en de camera moet opnieuw geijkt."))post("mount/save")};$("mclear").onclick=()=>post("mount/clear");$("bgreset").onclick=()=>post("background/reset");$("thin").onclick=()=>post("thin",{keep:S.thin<1?1:S.thinDefault});
+$("rec").onclick=()=>post(S&&S.recording?"record/stop":"record/start",{note:""});
+$("ccon").onclick=()=>post(S&&S.camcal.on?"camcal/stop":"camcal/start");$("ccclear").onclick=()=>post("camcal/clear");
+$("ccfit").onclick=()=>post("camcal/fit",{refineFocal:$("ccfocal").checked,tapeM:$("cctape").value,kinds:$("cchead").checked?["head"]:null});$("cclag").onclick=()=>post("camcal/lag");$("ccsave").onclick=()=>post("camcal/save");
+let lastSend=0,pending=null;
+function sendManual(){M.x=+$("mx").value;M.y=+$("my").value;M.seated=seated;
+const now=performance.now();if(now-lastSend<50){clearTimeout(pending);pending=setTimeout(sendManual,60);return}
+lastSend=now;post("sim/manual",manual?M:{off:true})}
+$("manual").onclick=e=>{manual=!manual;e.target.classList.toggle("on",manual);sendManual()};$("seated").onclick=e=>{seated=!seated;e.target.classList.toggle("on",seated);sendManual()};
+$("mx").oninput=sendManual;$("my").oninput=sendManual;
+function uvAt(ev){const r=front.getBoundingClientRect(),k=front.width/r.width,[x,y,W,H]=F(0,0);
+return [Math.min(1.1,Math.max(-0.1,((ev.clientX-r.left)*k-x)/W)),Math.min(1.1,Math.max(-0.1,((ev.clientY-r.top)*k-y)/H))]}
+front.addEventListener("pointermove",ev=>{if(!manual)return;const [u,v]=uvAt(ev);M.right={mode:down?"push":"point",u,v};
+if(down?M.left.mode==="push":ev.shiftKey)M.left={mode:down?"push":"point",u:1-u,v};else if(!down)M.left={mode:"rest",u:.5,v:.5};sendManual()});
+front.addEventListener("pointerdown",ev=>{if(S&&S.calib.on){const [u,v]=uvAt(ev);post("calibrate/sample",{u,v});return}if(!manual)return;down=true;front.setPointerCapture(ev.pointerId);
+M.right.mode="push";if(M.left.mode==="point")M.left.mode="push";sendManual()});
+front.addEventListener("pointerup",()=>{if(!manual||!down)return;down=false;M.right.mode="point";if(M.left.mode==="push")M.left.mode="point";sendManual()});
+front.addEventListener("pointerleave",()=>{if(!manual||down)return;M.right={mode:"rest",u:.5,v:.5};M.left={mode:"rest",u:.5,v:.5};sendManual()});
+let lastSeq=null;
+let camAt=0;
+async function camFrame(){const r=await fetch("camera.jpg",{cache:"no-cache"});if(r.status===200){const u=URL.createObjectURL(await r.blob());const old=img.src;img.src=u;if(old.startsWith("blob:"))URL.revokeObjectURL(old)}}
+let BOOT=null;
+async function tick(){try{S=await (await fetch("state")).json();if(BOOT===null)BOOT=S.boot;else if(S.boot!==BOOT){location.reload();return}draw();if(S.camera&&S.camera.preview&&performance.now()-camAt>200){camAt=performance.now();camFrame()}}catch(e){}setTimeout(tick,100)}
+async function pts(){try{P=(await (await fetch("points")).json()).points}catch(e){}setTimeout(pts,200)}
+tick();pts();
+</script></body></html>

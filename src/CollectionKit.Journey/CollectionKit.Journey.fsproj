@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The pure MVU interaction core (Elmish-style Model/Msg/update with effects-as-data).
+       DELIBERATELY dependency-free: no UI framework, no Elmish package, no CollectionKit.Core
+       reference — just F# records and functions. That is what lets the exact same journey logic
+       run in the WinForms/Skia explorer, a future Fabulous shell, the headless conductor that
+       drives TouchDesigner, and (via Fable) a web companion. Keep it that way. -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackageId>CollectionKit.Journey</PackageId>
+    <Description>Pure MVU interaction core for CollectionKit explorers (camera, selection, search, journeys).</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Journey.fs" />
+  </ItemGroup>
+
+</Project>

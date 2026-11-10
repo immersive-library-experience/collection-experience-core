@@ -27,6 +27,10 @@ collection is a new profile and data bundle, not new software.
 `main` is the released state, with a tagged release per milestone; `next` is the work in progress, also
 public. Installations follow `main`.
 
+## Contents of this snapshot
+
+The code published so far, and how to build it: [PUBLISHING.md](PUBLISHING.md).
+
 ## Licence
 
 Source code under the MIT licence ([LICENSE](LICENSE)); all project results are also available under

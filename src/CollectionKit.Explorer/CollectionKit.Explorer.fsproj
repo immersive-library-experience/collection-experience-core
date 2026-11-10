@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Desktop explorer: an F# WinForms + SkiaSharp host around the pure CollectionKit.Journey
+       MVU core. WinForms rather than MAUI on purpose for the prototype phase: zero workload
+       dependencies and a headless -screenshot mode; the MVU core is the part that carries over
+       unchanged to a Fabulous shell (and via Fable to web) later. All state transitions live in
+       Journey.update - this project only renders the Model and translates input into Msgs. -->
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="NetworkAnimation.fs" />
+    <Compile Include="OscBridge.fs" />
+    <Compile Include="Touch.fs" />
+    <Compile Include="Focus.fs" />
+    <Compile Include="Joystick.fs" />
+    <Compile Include="Sound.fs" />
+    <Compile Include="Telemetry.fs" />
+    <Compile Include="Tuner.fs" />
+    <Compile Include="ArticleBrowser.fs" />
+    <Compile Include="ExplorerForm.fs" />
+    <Compile Include="Program.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4258.31" />
+    <PackageReference Include="SkiaSharp.Views.WindowsForms" Version="2.88.9" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- the styling room's page, served by Tuner.fs -->
+    <EmbeddedResource Include="tuner.html" LogicalName="tuner.html" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CollectionKit.Core\CollectionKit.Core.csproj" />
+    <ProjectReference Include="..\CollectionKit.Processing\CollectionKit.Processing.csproj" />
+    <ProjectReference Include="..\CollectionKit.Journey\CollectionKit.Journey.fsproj" />
+    <ProjectReference Include="..\CollectionKit.Rendering\CollectionKit.Rendering.fsproj" />
+  </ItemGroup>
+
+</Project>

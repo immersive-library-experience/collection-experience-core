@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Lidar touch service: reads a Slamtec RPLIDAR (S3) over USB serial in its OWN process and
+       turns a vertical scan plane in front of the glass into pointer events over OSC. A crash or
+       hang in here is a gap in touch input, never a frozen Explorer (lessons of the TU Delft wall).
+       Pure .NET: the DenseBoost / UltraDense decoders are ported from the official rplidar_sdk. -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>CollectionKit.Lidar</AssemblyName>
+    <RootNamespace>CollectionKit.Lidar</RootNamespace>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <WarningLevel>3</WarningLevel>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Protocol.fs" />
+    <Compile Include="Capsules.fs" />
+    <Compile Include="Touch.fs" />
+    <Compile Include="Alignment.fs" />
+    <Compile Include="Calibration.fs" />
+    <Compile Include="Mask.fs" />
+    <Compile Include="Reference.fs" />
+    <Compile Include="Osc.fs" />
+    <Compile Include="Stream.fs" />
+    <Compile Include="Config.fs" />
+    <Compile Include="Telemetry.fs" />
+    <Compile Include="Ports.fs" />
+    <Compile Include="Source.fs" />
+    <Compile Include="Trial.fs" />
+    <Compile Include="LiveView.fs" />
+    <Compile Include="Program.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.IO.Ports" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="lidar.example.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

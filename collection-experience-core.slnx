@@ -1,0 +1,19 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CollectionKit.Core.Tests/CollectionKit.Core.Tests.csproj" />
+    <Project Path="src/CollectionKit.Core/CollectionKit.Core.csproj" />
+    <Project Path="src/CollectionKit.Embeddings.Tests/CollectionKit.Embeddings.Tests.csproj" />
+    <Project Path="src/CollectionKit.Embeddings/CollectionKit.Embeddings.csproj" />
+    <Project Path="src/CollectionKit.Explorer.Tests/CollectionKit.Explorer.Tests.fsproj" />
+    <Project Path="src/CollectionKit.Explorer/CollectionKit.Explorer.fsproj" />
+    <Project Path="src/CollectionKit.Journey/CollectionKit.Journey.fsproj" />
+    <Project Path="src/CollectionKit.Lidar.Tests/CollectionKit.Lidar.Tests.fsproj" />
+    <Project Path="src/CollectionKit.Lidar/CollectionKit.Lidar.fsproj" />
+    <Project Path="src/CollectionKit.Processing.Tests/CollectionKit.Processing.Tests.csproj" />
+    <Project Path="src/CollectionKit.Processing/CollectionKit.Processing.csproj" />
+    <Project Path="src/CollectionKit.Rendering/CollectionKit.Rendering.fsproj" />
+  </Folder>
+  <Folder Name="/vendor/">
+    <Project Path="vendor/UMAP/UMAP.csproj" />
+  </Folder>
+</Solution>

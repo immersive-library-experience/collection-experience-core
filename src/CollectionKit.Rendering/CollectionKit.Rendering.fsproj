@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Shared SkiaSharp presentation layer: Scene (bundle -> renderable data) and Rendering
+       (Journey Model -> canvas). UI-framework-agnostic — hosted today by the WinForms explorer
+       and the Fabulous/MAUI shell; the same code paints interactive windows and the headless
+       -screenshot verification frames. Moved out of the WinForms exe when the second shell
+       arrived (2026-07); namespaces kept (CollectionKit.Explorer.*) to avoid churn. -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackageId>CollectionKit.Rendering</PackageId>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Theme.fs" />
+    <Compile Include="ThemeFile.fs" />
+    <Compile Include="Knobs.fs" />
+    <Compile Include="Density.fs" />
+    <Compile Include="Streams.fs" />
+    <Compile Include="Scene.fs" />
+    <Compile Include="Rendering.fs" />
+    <Compile Include="Relax.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp" Version="2.88.9" />
+    <!-- QR codes in the detail panel (parity with the original CollectionBrowser's takeaway QRs) -->
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CollectionKit.Core\CollectionKit.Core.csproj" />
+    <ProjectReference Include="..\CollectionKit.Journey\CollectionKit.Journey.fsproj" />
+  </ItemGroup>
+
+</Project>

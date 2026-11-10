@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- CollectionKit.Core: the contracts of the framework — the collection-bundle data format and
+       the provider interfaces. Everything else (processing tools, renderers, importers, proprietary
+       provider packages) depends on THIS project and never on each other. Keep this dependency-free
+       so closed-source providers can implement the interfaces without licence contamination. -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>CollectionKit.Core</PackageId>
+    <Description>Contracts for the CollectionKit collection-disclosure framework: the collection bundle format and provider interfaces.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+
+</Project>

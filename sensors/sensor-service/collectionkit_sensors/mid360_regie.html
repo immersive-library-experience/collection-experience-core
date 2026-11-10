@@ -1,0 +1,158 @@
+<!doctype html><html lang="nl"><head><meta charset="utf-8"><title>Mid-360 regie</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f3f5f7;--panel:#fff;--ink:#16202a;--mute:#5f6b78;--line:#d5dbe1;--accent:#3b6fb6;--go:#2b8a6e;--stop:#e0473a}
+@media (prefers-color-scheme:dark){:root{--bg:#11161c;--panel:#1a2129;--ink:#e6ebf0;--mute:#93a0ad;--line:#2c3742;--accent:#6d9fe0;--go:#4cc19c;--stop:#ff6b5e}}
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,Segoe UI,sans-serif;display:flex;flex-direction:column}
+header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line)}
+h1{font-size:16px;margin:0}select,button{font:inherit;padding:6px 12px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:4px}
+button{cursor:pointer}button:focus-visible{outline:2px solid var(--accent)}button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.stat{color:var(--mute);font-variant-numeric:tabular-nums}.bad{color:var(--stop);font-weight:600}.ok{color:var(--accent);font-weight:600}
+#stage{flex:1;position:relative;touch-action:none;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center}
+#count{font-size:120px;font-weight:700;line-height:1;color:var(--accent);min-height:1em}
+#instr{font-size:60px;font-weight:600;line-height:1.15;max-width:22ch;text-wrap:balance}
+#label{font-size:18px;color:var(--mute);margin-top:12px;letter-spacing:.04em}
+#bar{height:10px;width:min(70vw,900px);background:var(--line);border-radius:5px;overflow:hidden;margin-top:20px}#fill{height:100%;width:0;background:var(--go)}
+#still{font-size:40px;font-weight:700;line-height:1.2;margin-top:18px;min-height:1.3em;padding:4px 18px;border-radius:10px}
+#still:empty{padding:0}.s-ok{background:var(--go);color:#fff}.s-warn{background:#d98a1f;color:#fff}.s-none{background:var(--line);color:var(--ink)}
+#still small{display:block;font-size:18px;font-weight:500;opacity:.9}
+#cur,#cur2{position:fixed;width:56px;height:56px;border-radius:50%;border:3px solid #3b7dd8;transform:translate(-50%,-50%);display:none;pointer-events:none}
+#cur2{border-color:#e8892b}#cur.drv,#cur2.drv{border-width:7px}
+#pose{position:fixed;left:16px;bottom:64px;font-size:34px;font-weight:700;padding:8px 16px;border-radius:8px;display:none;
+background:var(--panel);border:3px solid var(--line);font-variant-numeric:tabular-nums;z-index:2}
+#pose small{display:block;font-size:16px;font-weight:400;color:var(--ink)}#pose.ok{border-color:var(--go)}#pose.warn{border-color:#d98a1f}#pose.bad{border-color:#c0392b}
+#cur4{position:fixed;width:48px;height:48px;border-radius:50%;border:3px dashed #8a949e;transform:translate(-50%,-50%);display:none;pointer-events:none}
+#legend{position:fixed;right:16px;bottom:64px;font-size:16px;padding:6px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line);display:none;z-index:2}
+#legend i{display:inline-block;width:12px;height:12px;border-radius:50%;border:3px solid;margin:0 4px 0 10px;vertical-align:-1px}
+#cur3{position:fixed;width:40px;height:40px;border-radius:50%;border:4px solid #2e9e5b;transform:translate(-50%,-50%);display:none;pointer-events:none}
+#tch{position:fixed;width:44px;height:44px;transform:translate(-50%,-50%);display:none;pointer-events:none}
+#tch::before,#tch::after{content:"";position:absolute;left:50%;top:0;width:3px;height:100%;background:#c0392b;transform:translateX(-50%) rotate(45deg)}
+#tch::after{transform:translateX(-50%) rotate(-45deg)}
+#fs{position:fixed;left:50%;top:64px;transform:translateX(-50%);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 14px;font-size:15px;display:none;z-index:2}
+#cursave{display:none}
+#dot{position:fixed;width:36px;height:36px;border-radius:50%;background:var(--stop);box-shadow:0 0 0 8px rgba(224,71,58,.25);transform:translate(-50%,-50%);display:none}
+#report{display:none;flex:1;overflow:auto;padding:16px}#report pre{white-space:pre-wrap;font:12px/1.4 ui-monospace,Consolas,monospace}
+footer{padding:8px 16px;border-top:1px solid var(--line);color:var(--mute);font-size:13px}
+@media (prefers-reduced-motion:reduce){#fill{transition:none}}
+</style></head><body>
+<header><h1>Regie</h1>
+<label>script <select id="script"></select></label>
+<button id="go">start</button><button id="full">schermvullend</button><button id="cursave">cursorcorrectie opslaan</button><button id="pause">pauze</button><button id="stop">stop</button>
+<span class="stat" id="rec"></span><span class="stat" id="pos"></span><a class="stat" href="./">live view</a></header>
+<div id="fs">Zet deze pagina schermvullend op het scherm waar naar gewezen wordt (knop "schermvullend" of F11): anders staan de stippen niet op de ware plek.</div>
+<div id="stage"><div id="dot"></div><div id="cur"></div><div id="cur2"></div><div id="cur3" title="S3"></div><div id="tch"></div><div id="pose" aria-live="polite"></div><div id="cur4" title="vorige correctie"></div>
+<div id="legend"><i style="border-color:#3b7dd8"></i><span id="leglidar">lidar</span><i style="border-color:#e8892b"></i>camera<span id="legs3"><i style="border-color:#2e9e5b"></i>S3</span><span id="legprev"><i style="border-color:#8a949e;border-style:dashed"></i>vorige correctie</span></div><div id="count"></div><div id="instr">Kies een script en druk op start</div><div id="still" aria-live="polite"></div><div id="label"></div><div id="bar"><div id="fill"></div></div></div>
+<div id="report"><pre id="md"></pre></div>
+<footer>PageDown = klaar / verder (ook: niet op de afstand wachten) &middot; PageUp = opnieuw (de take telt niet, de data blijft) &middot; Tab = overslaan &middot; Enter = pauze &middot; Esc = stop.
+Een stip op het scherm: zet deze pagina schermvullend op het scherm waar naar gewezen wordt.</footer>
+<script>
+const $=id=>document.getElementById(id);
+let SCRIPTS={},takes=[],name="",i=0,state="idle",timer=null,ends=0,paused=false,pauseLeft=0,ownRec=false,tries=[],gateSkip=false,liveOn=false;
+const IJK=["ijk-hand","ijk-hoofd","cursor-ijk"],TRIES=3;
+function fsHint(){$("fs").style.display=document.fullscreenElement?"none":"block"}
+document.addEventListener("fullscreenchange",fsHint);
+function nl(v,d=2){return v.toFixed(d).replace(".",",")}
+function still(cls,html){const e=$("still");e.className=cls||"";e.innerHTML=html||""}
+async function liveTick(){if(!liveOn)return;try{const s=await (await fetch("state")).json();const L=s.camcal&&s.camcal.live,t=takes[i],hand=t&&t.label==="ijk-hand";
+if(t&&t.label==="cursor-ijk"){const K=s.cursorcal&&s.cursorcal.live,CU=s.cursors||{};
+const per=["lidar","camera"].map(src=>{const k=CU[src];return `${src} ${!k?"-":k.spread==null?"…":(k.still?"stil":"beweegt "+Math.round(k.spread*100)+" %")}`}).join(" · ");
+if(!K||K.n<5)still("s-none",`geen cursor: wijs naar de stip<small>${per}</small>`);else if(K.still)still("s-ok",`stil &check;<small>${per}</small>`);else still("s-warn",`cursor beweegt (${Math.round(K.spread*100)} % van het scherm)<small>${per}</small>`)}
+else if(!L)still("s-none","nog niets gezien");else if(L.lidarCm==null)still("s-none",`niet gezien<small>lidar ${L.lidar}, camera ${L.camera}</small>`);
+else if(L.still)still("s-ok",`stil &check;<small>lidar ${nl(L.lidarCm,0)} cm, ${hand?"vinger":"hoofd"} ${L.fingerPx} px</small>`);
+else{const m=[];if(L.lidarIn<0.6)m.push(`lidar ziet je ${hand?"hand":"hoofd"} niet stil (${Math.round(L.lidarIn*100)} %)`);if(L.camIn<0.6)m.push(`camera ziet je ${hand?"vinger":"hoofd"} niet stil (${Math.round(L.camIn*100)} %)`);
+still("s-warn",m.join("<br>"))}}catch(e){}if(liveOn)setTimeout(liveTick,300)}
+// cursor-ijken (Titus 21-10): the rings and the pose all the time, also before the first dot and between takes
+function rings(s){const CU=s.cursors||{};$("legend").style.display="block";$("legprev").style.display=CU.prev?"inline":"none";$("legs3").style.display=s.s3?"inline":"none";
+$("leglidar").textContent=s.cursorCorrected?"lidar":"lidar (zonder correctie)";
+for(const [id,src] of [["cur","lidar"],["cur2","camera"],["cur3","s3"],["cur4","prev"]]){const k=CU[src],r=$(id);
+r.classList.toggle("drv",CU.driver===src);if(k){r.style.display="block";r.style.left=(k.uv[0]*100)+"%";r.style.top=(k.uv[1]*100)+"%"}else r.style.display="none"}}
+function pose(s){const p=s.userPose,e=$("pose");if(!p){e.style.display="block";e.className="warn";e.innerHTML="niemand gevolgd<small>ga voor het scherm zitten</small>";return}
+const d=p.eyeY,h=p.headElevDeg,cut=h>=50,high=h>=45,far=d<0.5||d>0.8;e.style.display="block";e.className=cut?"bad":(high||far)?"warn":"ok";
+const why=cut?"hoofd aan de rand van het zichtveld: dichterbij":high?"hoofd dicht bij de rand van het zichtveld":d>0.8?"te ver: kom dichterbij (0,5-0,8 m)":d<0.5?"te dichtbij (0,5-0,8 m)":"goede afstand";
+e.innerHTML=`oog ${nl(d,2)} m van het glas<small>${why} · hoofd ${nl(h,0)}° (rand 52°)${p.lever?` · hefboom ${nl(p.lever,1)}`:""}</small>`}
+async function ambient(){try{const on=$("script").value.startsWith("cursor-ijken")||(takes[i]&&takes[i].label==="cursor-ijk");
+if(on){const s=await (await fetch("state")).json();rings(s);pose(s)}else{for(const id of ["cur","cur2","cur3","cur4","pose","legend"])$(id).style.display="none"}}catch(e){}setTimeout(ambient,250)}
+// the whole set-up of the coming take before it starts (Titus 21-10): sit or stand, the distance, and beside
+// the middle; green when the distance and (if asked) the place sideways are both within 10 cm, for 1 s
+function setup(t){const want=Number(t.distance),x=t.x==null?null:Number(t.x),act=t.pose==="sta"?"Sta":t.pose==="zit"?"Zit":"Ga";
+const side=x==null?"":Math.abs(x)<0.01?", recht voor het midden":`, ${Math.round(Math.abs(x)*100)} cm naar ${x<0?"links":"rechts"}`;
+return `${act} op ${nl(want,1)} m${side}`}
+async function gate(t){const want=Number(t.distance),wx=t.x==null?null:Number(t.x);
+state="gate";gateSkip=false;$("instr").textContent=setup(t);say(setup(t));let okSince=null;
+while(state==="gate"&&!gateSkip){let y=null,x=null;try{const s=await (await fetch("state")).json();const u=(s.tracks||[]).find(r=>r.user)||(s.tracks||[]).slice().sort((a,b)=>a.y-b.y)[0];if(u){y=u.y;x=u.x}}catch(e){}
+if(y==null){still("s-none","lidar ziet je niet");okSince=null}else{const okY=Math.abs(y-want)<=0.10,okX=wx==null||Math.abs(x-wx)<=0.10,ok=okY&&okX;
+const hint=[okY?"":(y>want?"dichterbij":"verder weg"),okX?"":(x>wx?"naar links":"naar rechts")].filter(Boolean).join(", ");
+const where=wx==null?"":` · ${Math.abs(x)<0.05?"midden":`${Math.round(Math.abs(x)*100)} cm ${x<0?"links":"rechts"}`}`;
+still(ok?"s-ok":"s-warn",`nu ${nl(y,2)} m${where}<small>${ok?"goed, blijf zo":hint}</small>`);
+if(ok){okSince=okSince||performance.now();if(performance.now()-okSince>1000)break}else okSince=null}await new Promise(r=>setTimeout(r,250))}
+still("","");return state==="gate"}
+const NEXT={"montage":"Nu in de live view, paneel Montage: 'vloer en aanrakingen fitten', nakijken, 'opslaan'. Pas daarna 'ijken-camera'.",
+"ijken-camera":"De fit (alleen hoofden) staat klaar, ook als camcal.json bij de opname. Nu in de live view, paneel Camera: nakijken, 'vertraging (zwaai)', 'opslaan'. Pas daarna 'pan-zoom-basis' en 'select'."};
+async function endScript(){if(name==="ijken-camera"){try{await post("camcal/stop")}catch(e){}}
+if(ownRec){ownRec=false;try{await post("record/stop")}catch(e){$("label").textContent="opname stoppen: "+e.message}}}
+const AC=window.AudioContext?new AudioContext():null;
+function beep(f,ms){if(!AC)return;const o=AC.createOscillator(),g=AC.createGain();o.frequency.value=f;o.connect(g);g.connect(AC.destination);g.gain.value=.15;o.start();o.stop(AC.currentTime+ms/1000)}
+function say(t){try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang="nl-NL";const v=speechSynthesis.getVoices().find(v=>v.lang&&v.lang.startsWith("nl"));if(v)u.voice=v;speechSynthesis.speak(u)}catch(e){}}
+async function post(p,b){const r=await fetch(p,{method:"POST",body:JSON.stringify(b||{})});let j={};try{j=await r.json()}catch(e){}if(!r.ok)throw new Error(j.error||r.statusText);return j}
+async function load(){const j=await (await fetch("scripts")).json();SCRIPTS=j.scripts;const s=$("script");s.innerHTML="";for(const n of Object.keys(SCRIPTS)){const o=document.createElement("option");o.value=n;o.textContent=`${n} (${SCRIPTS[n].length} takes, ${Math.round(SCRIPTS[n].reduce((a,t)=>a+t.seconds,0))} s)`;s.appendChild(o)}}
+function show(t){$("instr").textContent=t.instruction;$("label").textContent=`${t.label} · take ${i+1} van ${takes.length}`;$("pos").textContent=`${name}: ${i+1}/${takes.length}`;
+const d=$("dot");if(t.target){d.style.display="block";d.style.left=(t.target[0]*100)+"%";d.style.top=(t.target[1]*100)+"%"}else d.style.display="none"}
+function clear(){clearTimeout(timer);timer=null}
+// the screen is a touchscreen (Titus 20-10): a finger on the page during a take is a ground truth next to the S3
+// and checks where the page put the dot; moves at most every 50 ms
+let lastTouch=0;
+function touch(e,type){if(state!=="take"||e.target.closest("button,select,input,label"))return;const x=$("tch");x.style.display="block";x.style.left=e.clientX+"px";x.style.top=e.clientY+"px";
+const now=performance.now();if(type==="move"&&now-lastTouch<50)return;lastTouch=now;post("take/touch",{u:e.clientX/innerWidth,v:e.clientY/innerHeight,type}).catch(()=>{})}
+$("stage").addEventListener("pointerdown",e=>touch(e,"down"));$("stage").addEventListener("pointermove",e=>{if(e.buttons||e.pointerType==="touch")touch(e,"move")});
+$("stage").addEventListener("pointerup",e=>touch(e,"up"));
+async function countdown(){const t=takes[i];show(t);if(t.distance&&!(await gate(t)))return;show(t);say(t.instruction);state="count";$("fill").style.width="0";
+for(const n of [3,2,1]){if(state!=="count")return;$("count").textContent=n;beep(660,120);await wait(800)}
+if(state!=="count")return;$("count").textContent="";beep(990,250);
+try{await post("take/start",{index:i,label:t.label,script:name,instruction:t.instruction,target:t.target})}catch(e){$("label").innerHTML=`<span class=bad>${e.message}</span>`}
+state="take";ends=performance.now()+t.seconds*1000;if(IJK.includes(t.label)){liveOn=true;liveTick()}run()}
+function wait(ms){return new Promise(r=>{timer=setTimeout(r,ms)})}
+function run(){if(state!=="take")return;const left=ends-performance.now(),t=takes[i];$("fill").style.width=Math.min(100,100*(1-left/(t.seconds*1000)))+"%";
+$("count").textContent=left>0?Math.ceil(left/1000):"";
+if(left<=0){finish("end");return}timer=setTimeout(run,50)}
+async function finish(action){clear();liveOn=false;$("tch").style.display="none";$("count").textContent="";if(state!=="take"&&action==="end")return;state="rest";beep(action==="end"?440:330,300);
+let note="";try{const j=await post("take/"+action);note=j.note||"";if(note)$("label").textContent=note}catch(e){}
+const t=takes[i];if(action==="end"&&IJK.includes(t.label)){
+if(note.includes("genomen")){still("s-ok","punt genomen &check;");beep(880,120);await wait(150);beep(1175,180)}
+else if(note.startsWith("niet")){tries[i]=(tries[i]||0)+1;
+if(tries[i]<TRIES){still("s-warn",`opnieuw: poging ${tries[i]+1} van ${TRIES}<small>${note}</small>`);try{await post("take/redo",{index:i,label:t.label,script:name})}catch(e){}
+await wait(2500);if(state==="rest"&&!paused){still("","");countdown()}return}
+still("s-none",`overgeslagen na ${TRIES} pogingen<small>${note}</small>`)}}
+await wait(1200);still("","");
+i+=1;if(i>=takes.length){done();return}await wait(2000);if(state==="rest"&&!paused)countdown()}
+async function done(){state="idle";$("instr").textContent="Klaar";$("count").textContent="";$("dot").style.display="none";say("Klaar");
+try{const j=await post("script/end",{script:name});$("md").textContent=j.report;$("report").style.display="block"}catch(e){$("label").textContent="rapport: "+e.message}
+await endScript();if(NEXT[name])$("label").textContent=NEXT[name];
+if(name.startsWith("cursor-ijken")){try{const r=await post("cursor/fit");
+$("md").textContent=`Cursorfout gemiddeld ${Math.round(r.before*100)} % -> ${Math.round(r.after*100)} % van het scherm (${r.samples} stippen)\n`+r.perDot.map(d=>`stip (${d.dot[0]}, ${d.dot[1]}): ${Math.round(d.before*100)} % -> ${Math.round(d.after*100)} %`).join("\n");
+$("report").style.display="block";$("instr").textContent=`Cursorfout ${Math.round(r.before*100)} % -> ${Math.round(r.after*100)} %. Opslaan?`;$("cursave").style.display="inline-block"}
+catch(e){$("instr").textContent="Cursor ijken: "+e.message}}}
+$("cursave").onclick=async()=>{try{await post("cursor/save");$("cursave").style.display="none";$("instr").textContent="Cursorcorrectie opgeslagen";say("opgeslagen")}catch(e){$("label").innerHTML=`<span class=bad>${e.message}</span>`}};
+$("full").onclick=()=>{document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen().catch(()=>{})};
+$("go").onclick=async()=>{if(AC&&AC.state==="suspended")AC.resume();name=$("script").value;takes=SCRIPTS[name]||[];i=0;paused=false;tries=[];$("cursave").style.display="none";
+if(name.startsWith("cursor-ijken")){try{await post("cursor/reset")}catch(e){$("label").textContent="cursor: "+e.message}}$("report").style.display="none";
+const st=await (await fetch("state")).json();if(!st.recording){try{await post("record/start",{note:"regie: "+name});ownRec=true}catch(e){$("label").textContent="opname: "+e.message}}
+if(name==="ijken-camera"){try{await post("camcal/start")}catch(e){$("label").textContent="camera ijken: "+e.message}}
+countdown()};
+$("pause").onclick=()=>togglePause();$("stop").onclick=()=>stop();
+function togglePause(){if(state==="idle")return;paused=!paused;$("pause").classList.toggle("on",paused);
+if(paused){if(state==="take"){pauseLeft=ends-performance.now();clear()}else{clear();state="paused-count"}}
+else{if(state==="take"){ends=performance.now()+pauseLeft;run()}else countdown()}}
+async function stop(){if(state==="take"){try{await post("take/skip")}catch(e){}}clear();liveOn=false;still("","");state="idle";$("instr").textContent="Gestopt";$("count").textContent="";$("dot").style.display="none";await endScript()}
+async function redo(){if(state==="take"){clear();try{await post("take/skip")}catch(e){}}else if(state==="rest"&&i>0){clear();try{await post("take/redo")}catch(e){}i-=1}countdown()}
+async function skip(){if(state==="take"){await finish("skip")}else{clear();i+=1;if(i>=takes.length)done();else countdown()}}
+async function next(){if(state==="gate"){gateSkip=true;return}if(state==="take")await finish("end");else if(state==="rest"){clear();countdown()}}
+document.addEventListener("keydown",e=>{if(e.key==="PageDown"){e.preventDefault();next()}else if(e.key==="PageUp"){e.preventDefault();redo()}
+else if(e.key==="Tab"){e.preventDefault();skip()}else if(e.key==="Enter"){e.preventDefault();togglePause()}else if(e.key==="Escape"){e.preventDefault();stop()}});
+let BOOT=null;
+async function status(){try{const s=await (await fetch("state")).json();if(BOOT===null)BOOT=s.boot;else if(s.boot!==BOOT&&state==="idle"){location.reload();return}
+const R=s.recording;$("rec").innerHTML=R?`opname ${R.folder.split(/[\\/]/).pop()} · ${R.sizeMb} MB`:"<span class=bad>geen opname</span>";
+if(s.camcal&&s.camcal.on){$("rec").innerHTML+=` · camera ijken: ${s.camcal.samples} punten`;const L=s.camcal.live;
+if(L&&L.lidarCm!=null)$("rec").innerHTML+=` · <span class="${L.still?"ok":"bad"}">${L.still?"stil":"beweegt"}: lidar ${L.lidarCm} cm (${Math.round(L.lidarIn*100)} %), vinger ${L.fingerPx} px (${Math.round(L.camIn*100)} %)</span>`;
+else if(L)$("rec").innerHTML+=` · <span class="bad">zie ${L.lidar} lidar, ${L.camera} camera</span>`}}catch(e){}setTimeout(status,500)}
+load();status();fsHint();ambient();
+</script></body></html>

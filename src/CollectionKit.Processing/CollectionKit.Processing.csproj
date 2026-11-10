@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Open provider implementations shipped with the framework. Together with Core these are
+       sufficient to run every grant deliverable end-to-end (the "open-only profile" rule) —
+       proprietary provider packages are optional drop-in enhancers, never requirements. -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>CollectionKit.Processing</PackageId>
+    <Description>Open providers for CollectionKit: cosine similarity, UMAP / force-directed / time-hybrid layouts.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CollectionKit.Core\CollectionKit.Core.csproj" />
+    <ProjectReference Include="..\..\vendor\UMAP\UMAP.csproj" />
+  </ItemGroup>
+
+</Project>

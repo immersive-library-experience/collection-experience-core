@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stylingkamer</title>
+<style>
+  :root {
+    --bg: #071349; --panel: #0b1a5c; --panel2: #0f238c; --line: #1d35a8;
+    --text: #ffffff; --dim: rgba(255,255,255,.66); --faint: rgba(255,255,255,.38);
+    --pink: #ff00bc; --cyan: #05c8f0; --rose: #ffa1eb; --ok: #05c8f0; --warn: #ff00bc;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 Geist, "Geist Sans", Arial, sans-serif; }
+  a { color: var(--cyan); }
+  code { font: 12px/1 Consolas, monospace; color: var(--rose); }
+  header { position: sticky; top: 0; z-index: 5; display: flex; gap: 18px; align-items: center; padding: 12px 20px; background: rgba(7,19,73,.94); border-bottom: 1px solid var(--line); backdrop-filter: blur(4px); }
+  header h1 { font-size: 18px; margin: 0; font-weight: 700; letter-spacing: .01em; }
+  header .path { color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--faint); display: inline-block; margin-right: 6px; transition: background .2s; }
+  .dot.ok { background: var(--ok); } .dot.busy { background: var(--rose); } .dot.err { background: var(--warn); }
+  .status { font-size: 13px; color: var(--dim); white-space: nowrap; }
+  .layout { display: grid; grid-template-columns: 230px 1fr; gap: 0; }
+  nav { position: sticky; top: 56px; align-self: start; height: calc(100vh - 56px); overflow: auto; padding: 16px 12px 24px 20px; border-right: 1px solid var(--line); }
+  nav a { display: block; color: var(--dim); text-decoration: none; padding: 5px 8px; border-radius: 6px; font-size: 14px; }
+  nav a:hover, nav a.active { color: var(--text); background: var(--panel2); }
+  nav h3 { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); margin: 18px 8px 6px; font-weight: 600; }
+  nav input[type=search] { width: 100%; margin: 4px 0 10px; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; }
+  main { padding: 18px 28px 80px; max-width: 1180px; }
+  .live { background: #000; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-bottom: 22px; position: relative; }
+  .live img { display: block; width: 100%; height: auto; }
+  .live .bar { display: flex; gap: 14px; align-items: center; padding: 8px 12px; font-size: 13px; color: var(--dim); background: var(--panel); }
+  .live .bar label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  .live.off { display: none; }
+  section.group { margin: 0 0 36px; scroll-margin-top: 70px; }
+  section.group h2 { font-size: 22px; margin: 0 0 4px; }
+  section.group .intro { color: var(--dim); margin: 0 0 14px; max-width: 70ch; }
+  .knob { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 8px 22px; padding: 14px 16px; margin: 0 0 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  .knob.hidden, .facet.hidden, .colour.hidden { display: none; }
+  .knob .head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .knob .head b { font-size: 16px; }
+  .knob .help { color: var(--dim); margin: 2px 0 0; max-width: 64ch; font-size: 14px; }
+  .knob .control { display: flex; align-items: center; gap: 10px; }
+  .knob input[type=range] { flex: 1; accent-color: var(--pink); }
+  .knob input[type=number] { width: 84px; padding: 5px 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-variant-numeric: tabular-nums; }
+  .knob button { padding: 5px 9px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--dim); font: inherit; font-size: 12px; cursor: pointer; }
+  .knob button:hover { color: var(--text); border-color: var(--rose); }
+  .knob .examples { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .knob figure { margin: 0; background: #000; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
+  .knob figure img { display: block; width: 100%; height: auto; }
+  .knob figcaption { font-size: 12px; color: var(--dim); padding: 5px 9px; background: var(--panel2); }
+  .knob figcaption b { color: var(--text); }
+  .switch { position: relative; width: 46px; height: 26px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span { position: absolute; inset: 0; background: var(--line); border-radius: 13px; cursor: pointer; transition: background .15s; }
+  .switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .15s; }
+  .switch input:checked + span { background: var(--pink); }
+  .switch input:checked + span::after { transform: translateX(20px); }
+  .facets { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; margin-bottom: 10px; }
+  .facets h3 { grid-column: 1 / -1; margin: 10px 0 0; font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
+  .facet { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  .facet .name { flex: 1; } .facet small { color: var(--faint); }
+  .facet.off .name { color: var(--faint); text-decoration: line-through; }
+  .colours { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+  .colour { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  .colour .swatch { width: 34px; height: 34px; border-radius: 8px; border: 1px solid rgba(255,255,255,.25); flex: none; background-image: linear-gradient(45deg, #444 25%, transparent 25%, transparent 75%, #444 75%), linear-gradient(45deg, #444 25%, transparent 25%, transparent 75%, #444 75%); background-size: 10px 10px; background-position: 0 0, 5px 5px; background-color: #222; position: relative; overflow: hidden; }
+  .colour .swatch i { position: absolute; inset: 0; }
+  .colour input[type=text] { width: 110px; padding: 5px 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: 13px Consolas, monospace; }
+  .colour input[type=color] { width: 30px; height: 30px; padding: 0; border: none; background: none; cursor: pointer; }
+  .colour .name { flex: 1; font-size: 13px; }
+  .presets { padding: 8px; }
+  .presets input { width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; margin-bottom: 6px; }
+  .presets button { width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); font: inherit; cursor: pointer; margin-bottom: 8px; }
+  .presets .list a { display: flex; justify-content: space-between; }
+  .presets .list a small { color: var(--faint); }
+  .empty { color: var(--faint); padding: 20px; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } nav { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--line); } .knob { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Stylingkamer</h1>
+  <div class="path" id="path">…</div>
+  <div class="status"><span class="dot" id="dot"></span><span id="status">verbinden…</span></div>
+</header>
+<div class="layout">
+  <nav>
+    <input type="search" id="filter" placeholder="zoek een knop…" autocomplete="off">
+    <div id="nav"></div>
+    <h3>Presets</h3>
+    <div class="presets">
+      <input id="presetName" placeholder="naam, bv. sessie-7okt" autocomplete="off">
+      <button id="presetSave">Bewaar theme.json als preset</button>
+      <div class="list" id="presets"></div>
+    </div>
+  </nav>
+  <main>
+    <div class="live" id="live">
+      <img id="frame" alt="live beeld van de wand">
+      <div class="bar">
+        <label><input type="checkbox" id="liveOn" checked> live beeld verversen</label>
+        <span>elke <select id="liveEvery"><option value="1000">1 s</option><option value="2000" selected>2 s</option><option value="5000">5 s</option></select></span>
+        <span style="flex:1"></span>
+        <span class="faint">het echte beeld staat op de wand; dit is dezelfde frame op halve maat</span>
+      </div>
+    </div>
+    <div id="groups"><div class="empty">Knoppen laden…</div></div>
+  </main>
+</div>
+<script>
+(() => {
+  const $ = (s, el = document) => el.querySelector(s);
+  const dot = $('#dot'), status = $('#status');
+  let queued = new Map(), flushing = false, pending = 0;
+
+  function say(kind, text) { dot.className = 'dot ' + kind; status.textContent = text; }
+
+  async function post(url, body) {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.error || r.statusText);
+    return j;
+  }
+
+  // writes are coalesced per knob and sent in order; the wall reloads on every save
+  function queue(section, key, value) {
+    queued.set(section + '/' + key, { section, key, value: String(value) });
+    say('busy', 'schrijven…');
+    if (!flushing) setTimeout(flush, 120);
+  }
+  async function flush() {
+    flushing = true;
+    while (queued.size) {
+      const [k, item] = queued.entries().next().value;
+      queued.delete(k);
+      try { await post('/api/set', item); say('ok', `${item.key} = ${item.value} → wand en theme.json`); liveSoon(); }
+      catch (e) { say('err', `${item.key}: ${e.message}`); }
+    }
+    flushing = false;
+  }
+
+  function fmt(v, step) {
+    const d = step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : 3;
+    return Number(v).toFixed(d).replace(/\.?0+$/, '') || '0';
+  }
+
+  function knobEl(k) {
+    const el = document.createElement('div');
+    el.className = 'knob'; el.dataset.key = k.key; el.dataset.text = (k.key + ' ' + k.label + ' ' + k.help).toLowerCase();
+    const head = document.createElement('div');
+    head.innerHTML = `<div class="head"><b>${k.label}</b> <code>${k.key}</code> <span class="val" style="color:var(--rose)"></span></div><p class="help">${k.help}</p>`;
+    const control = document.createElement('div'); control.className = 'control';
+    const val = $('.val', head);
+    const show = v => val.textContent = k.toggle ? (Number(v) >= 0.5 ? 'aan' : 'uit') : fmt(v, k.step);
+    if (k.toggle) {
+      const sw = document.createElement('label'); sw.className = 'switch';
+      sw.innerHTML = `<input type="checkbox" ${Number(k.value) >= 0.5 ? 'checked' : ''}><span></span>`;
+      const cb = $('input', sw);
+      cb.addEventListener('change', () => { const v = cb.checked ? 1 : 0; show(v); queue('layout', k.key, v); });
+      control.appendChild(sw);
+      const note = document.createElement('span'); note.style.color = 'var(--faint)'; note.style.fontSize = '13px'; note.textContent = 'uit / aan'; control.appendChild(note);
+    } else {
+      const range = document.createElement('input'); range.type = 'range'; range.min = k.min; range.max = k.max; range.step = k.step; range.value = k.value;
+      const num = document.createElement('input'); num.type = 'number'; num.min = k.min; num.max = k.max; num.step = k.step; num.value = fmt(k.value, k.step);
+      const reset = document.createElement('button'); reset.textContent = 'fabriek ' + fmt(k.standard, k.step); reset.title = 'de ingebouwde waarde uit Theme.fs';
+      const apply = (v, from) => { v = Math.min(k.max, Math.max(k.min, Number(v))); if (from !== range) range.value = v; if (from !== num) num.value = fmt(v, k.step); show(v); queue('layout', k.key, fmt(v, Math.min(k.step, 0.0001))); };
+      range.addEventListener('input', () => apply(range.value, range));
+      num.addEventListener('change', () => apply(num.value, num));
+      reset.addEventListener('click', () => apply(k.standard, null));
+      control.append(range, num, reset);
+    }
+    show(k.value);
+    el.append(head, control);
+    if (k.exampleScene) {
+      const ex = document.createElement('div'); ex.className = 'examples';
+      for (const [tag, v] of [['lo', k.exampleLo], ['hi', k.exampleHi]]) {
+        const fig = document.createElement('figure');
+        fig.innerHTML = `<img loading="lazy" src="/examples/${k.key}-${tag}.jpg" alt=""><figcaption><b>${k.toggle ? (v >= 0.5 ? 'aan' : 'uit') : fmt(v, k.step)}</b> · scène ${k.exampleScene}</figcaption>`;
+        $('img', fig).addEventListener('error', () => { fig.remove(); if (!ex.children.length) ex.remove(); });
+        ex.appendChild(fig);
+      }
+      el.appendChild(ex);
+    }
+    return el;
+  }
+
+  function colourEl(c) {
+    const el = document.createElement('div'); el.className = 'colour'; el.dataset.text = c.key.toLowerCase();
+    const parse = t => { const m = /^#([0-9a-f]{6}|[0-9a-f]{8})$/i.exec(t.trim()); if (!m) return null; const h = m[1]; return h.length === 8 ? { a: h.slice(0, 2), rgb: '#' + h.slice(2) } : { a: 'FF', rgb: '#' + h }; };
+    const p = parse(c.value) || { a: 'FF', rgb: '#000000' };
+    el.innerHTML = `<div class="swatch"><i></i></div><div class="name"><div>${c.key}</div><div style="color:var(--faint);font-size:12px">fabriek ${c.standard}</div></div><input type="color" value="${p.rgb}"><input type="text" value="${c.value}" spellcheck="false">`;
+    const sw = $('.swatch i', el), pick = $('input[type=color]', el), txt = $('input[type=text]', el);
+    const paint = t => { const q = parse(t); if (q) sw.style.background = q.rgb; sw.style.opacity = q ? (parseInt(q.a, 16) / 255) : 1; };
+    paint(c.value);
+    pick.addEventListener('input', () => { const q = parse(txt.value) || { a: 'FF' }; const v = (q.a === 'FF' ? '' : '#' + q.a) + (q.a === 'FF' ? pick.value : pick.value.slice(1)); txt.value = v.toUpperCase(); paint(v); queue('colors', c.key, v.toUpperCase()); });
+    txt.addEventListener('change', () => { const q = parse(txt.value); if (!q) { say('err', c.key + ': geen kleur'); return; } pick.value = q.rgb; paint(txt.value); queue('colors', c.key, txt.value.trim().toUpperCase()); });
+    return el;
+  }
+
+  function facetEl(field, v) {
+    const el = document.createElement('div'); el.className = 'facet' + (v.hidden ? ' off' : ''); el.dataset.text = (field + ' ' + v.value).toLowerCase();
+    el.innerHTML = `<label class="switch"><input type="checkbox" ${v.hidden ? '' : 'checked'}><span></span></label><span class="name">${v.value}</span><small>${v.count}</small>`;
+    const cb = $('input', el);
+    cb.addEventListener('change', async () => {
+      cb.disabled = true;
+      try { await post('/api/hide', { field, value: v.value, hidden: !cb.checked }); el.classList.toggle('off', !cb.checked); say('ok', `${v.value} ${cb.checked ? 'aan' : 'uit'} → wand en theme.json`); liveSoon(); }
+      catch (e) { cb.checked = !cb.checked; say('err', e.message); }
+      cb.disabled = false;
+    });
+    return el;
+  }
+
+  function renderPresets(names) {
+    const box = $('#presets'); box.innerHTML = '';
+    for (const n of names) {
+      const a = document.createElement('a'); a.href = '#'; a.innerHTML = `<span>${n}</span><small>laad</small>`;
+      a.addEventListener('click', async ev => { ev.preventDefault(); if (!confirm(`theme.json overschrijven met preset "${n}"?`)) return; try { await post('/api/presets/load', { name: n }); say('ok', `preset ${n} geladen`); setTimeout(load, 400); } catch (e) { say('err', e.message); } });
+      box.appendChild(a);
+    }
+    if (!names.length) box.innerHTML = '<span style="color:var(--faint);font-size:13px">nog geen presets</span>';
+  }
+
+  let liveTimer = null;
+  // a fresh frame shortly after a change, whatever the refresh interval
+  function liveSoon() { if (!$('#liveOn').checked) return; clearTimeout(liveTimer); liveTimer = setTimeout(liveLoop, 300); }
+  function liveLoop() {
+    clearTimeout(liveTimer);
+    if (!$('#liveOn').checked) return;
+    const img = $('#frame'); const t = Date.now();
+    img.onload = img.onerror = () => { liveTimer = setTimeout(liveLoop, Number($('#liveEvery').value)); };
+    img.src = '/api/frame.jpg?t=' + t;
+  }
+
+  async function load() {
+    let s;
+    try { s = await (await fetch('/api/state')).json(); } catch (e) { say('err', 'geen verbinding met de wand'); return; }
+    $('#path').textContent = `${s.profile} · ${s.theme}`;
+    const nav = $('#nav'), groups = $('#groups'); nav.innerHTML = ''; groups.innerHTML = '';
+    if (s.facets && s.facets.length) {
+      const a = document.createElement('a'); a.href = '#g-themalijnen'; a.textContent = 'Themalijnen aan/uit'; nav.appendChild(a);
+      const sec = document.createElement('section'); sec.className = 'group'; sec.id = 'g-themalijnen';
+      sec.innerHTML = `<h2>Themalijnen aan/uit</h2><p class="intro">Welke lijnen op de wand staan. Uit = de albums en tijdvakken van die lijn verdwijnen en haar stroom valt weg; krantenkaarten zonder lijn blijven. Staat in theme.json onder <code>hidden</code>.</p>`;
+      for (const f of s.facets) {
+        const box = document.createElement('div'); box.className = 'facets';
+        if (s.facets.length > 1) { const h = document.createElement('h3'); h.textContent = f.field; box.appendChild(h); }
+        for (const v of f.values) box.appendChild(facetEl(f.field, v));
+        sec.appendChild(box);
+      }
+      groups.appendChild(sec);
+    }
+    for (const g of s.groups) {
+      const id = 'g-' + g.name.replace(/\W+/g, '-');
+      const a = document.createElement('a'); a.href = '#' + id; a.textContent = g.name; nav.appendChild(a);
+      const sec = document.createElement('section'); sec.className = 'group'; sec.id = id;
+      sec.innerHTML = `<h2>${g.name}</h2><p class="intro">${g.intro}</p>`;
+      for (const k of g.knobs) sec.appendChild(knobEl(k));
+      groups.appendChild(sec);
+    }
+    const a = document.createElement('a'); a.href = '#g-kleuren'; a.textContent = 'Kleuren'; nav.appendChild(a);
+    const sec = document.createElement('section'); sec.className = 'group'; sec.id = 'g-kleuren';
+    sec.innerHTML = `<h2>Kleuren</h2><p class="intro">Elke kleur uit theme.json: #RRGGBB, of #AARRGGBB met de dekking voorop. Brand manual: tekst alleen zwart of wit op een Fonos-kleur.</p>`;
+    const grid = document.createElement('div'); grid.className = 'colours';
+    for (const c of s.colours) grid.appendChild(colourEl(c));
+    sec.appendChild(grid); groups.appendChild(sec);
+    renderPresets(s.presets);
+    $('#live').classList.toggle('off', !s.live);
+    say('ok', 'verbonden');
+    if (s.live) liveLoop();
+  }
+
+  $('#filter').addEventListener('input', () => {
+    const q = $('#filter').value.trim().toLowerCase();
+    document.querySelectorAll('.knob, .colour, .facet').forEach(el => el.classList.toggle('hidden', q && !el.dataset.text.includes(q)));
+    document.querySelectorAll('section.group').forEach(sec => { const any = [...sec.querySelectorAll('.knob, .colour, .facet')].some(el => !el.classList.contains('hidden')); sec.style.display = any ? '' : 'none'; });
+  });
+  $('#presetSave').addEventListener('click', async () => {
+    const name = $('#presetName').value.trim(); if (!name) { say('err', 'geef de preset een naam'); return; }
+    try { const j = await post('/api/presets/save', { name }); renderPresets(j.presets); say('ok', `bewaard als theme.${name}.json`); $('#presetName').value = ''; } catch (e) { say('err', e.message); }
+  });
+  $('#liveOn').addEventListener('change', liveLoop);
+  $('#liveEvery').addEventListener('change', liveLoop);
+  // the nav follows the scroll
+  const io = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { document.querySelectorAll('nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + e.target.id)); } }, { rootMargin: '-20% 0px -70% 0px' });
+  new MutationObserver(() => document.querySelectorAll('section.group').forEach(s => io.observe(s))).observe($('#groups'), { childList: true });
+  load();
+})();
+</script>
+</body>
+</html>

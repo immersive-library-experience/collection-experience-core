@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Tests for the lidar touch service. The decoder runs on real recordings of an S3 (fixtures/,
+       cut mid-stream so the framer has to find sync itself); protocol, tracker, OSC and config
+       are pure and tested directly. -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="ProtocolTests.fs" />
+    <Compile Include="CapsuleTests.fs" />
+    <Compile Include="TouchTests.fs" />
+    <Compile Include="AlignmentTests.fs" />
+    <Compile Include="CalibrationTests.fs" />
+    <Compile Include="CalibrationHttpTests.fs" />
+    <Compile Include="ReferenceTests.fs" />
+    <Compile Include="OscConfigTests.fs" />
+    <Compile Include="PortsTests.fs" />
+    <Compile Include="StreamTests.fs" />
+    <Compile Include="TrialTests.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="fixtures\*.bin" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CollectionKit.Lidar\CollectionKit.Lidar.fsproj" />
+  </ItemGroup>
+
+</Project>

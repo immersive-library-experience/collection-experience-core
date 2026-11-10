@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "_comment": "Copy to profiles/<profile>/radar.<installation>.json. Radars by their ID (MAC: python -m collectionkit_sensors.radar_service --list); port is only a fallback. x,y in metres on one line, all looking forward (+y); the output is centred between them.",
+  "radars": [
+    { "name": "links",  "id": "ec:e6:89:71:5b:c1", "port": "COM3", "x": 0.0,  "y": 0.0 },
+    { "name": "rechts", "id": "fa:1a:b5:3a:a9:c3", "port": "COM4", "x": 1.56, "y": 0.0 }
+  ],
+  "baud": 256000,
+  "_zone": "engageWithin: closer than this to the glass = engaged at once, further away only after standing still half a second.",
+  "zone": { "halfWidth": 1.2, "yMin": 0.3, "yMax": 2.5, "engageWithin": 1.0 },
+  "maxRange": 8.0,
+  "osc": "127.0.0.1:7401",
+  "view": { "port": 7411 },
+  "telemetry": "",
+  "instance": "radar"
+}

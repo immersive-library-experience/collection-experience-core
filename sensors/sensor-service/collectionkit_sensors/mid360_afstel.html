@@ -1,0 +1,86 @@
+<!doctype html><html lang="nl"><head><meta charset="utf-8"><title>Mid-360 afstellen</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f3f5f7;--panel:#fff;--ink:#16202a;--mute:#5f6b78;--line:#d5dbe1;--glass:#3b6fb6;--screen:#16202a;
+--pt:#7d8996;--near:#e0473a;--band:rgba(43,138,110,.16);--blind:rgba(224,71,58,.07);--bandIn:rgba(43,138,110,.38);--blindIn:rgba(224,71,58,.30);--cam:#e0a21a;--roi:#c0392b;--ok:#2b8a6e;--warn:#c07a00}
+@media (prefers-color-scheme:dark){:root{--bg:#11161c;--panel:#1a2129;--ink:#e6ebf0;--mute:#93a0ad;--line:#2c3742;--glass:#6d9fe0;
+--screen:#e6ebf0;--pt:#6f7c89;--near:#ff6b5e;--band:rgba(76,193,156,.18);--blind:rgba(255,107,94,.08);--bandIn:rgba(76,193,156,.42);--blindIn:rgba(255,107,94,.32);--cam:#f0b93a;--roi:#ff6b5e;--ok:#4cc19c;--warn:#f0b93a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,Segoe UI,sans-serif}
+header{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line)}
+h1{font-size:16px;margin:0}a{color:var(--glass)}.stat{color:var(--mute);font-variant-numeric:tabular-nums}
+#big{display:flex;gap:28px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+#big div{display:flex;flex-direction:column}#big b{font-size:28px}#big span{color:var(--mute);font-size:12px}
+.good{color:var(--ok)}.warn{color:var(--warn)}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;padding:12px 16px}
+@media (max-width:900px){main{grid-template-columns:1fr}}
+section{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px}
+h2{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);margin:0 0 8px}
+canvas{width:100%;display:block}.hint{color:var(--mute);font-size:12px;margin:6px 0 0}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:0 16px 12px}label{color:var(--mute)}
+input[type=range]{width:220px}
+</style></head><body>
+<header><h1>Mid-360 afstellen</h1><span class="stat" id="src">verbinden…</span><a href="./">live view &rarr;</a></header>
+<div id="big">
+<div><b id="cov">–</b><span>van het glas binnen het zichtveld</span></div>
+<div><b id="rows">–</b><span>slechtste stip per rij, boven / midden / onder: + = binnen het zichtveld, − = zoveel graden eronder</span></div>
+<div><b id="tilt">–</b><span>gekanteld sinds de montage (IMU)</span></div>
+</div>
+<div class="row"><label for="glassY">glas op Y =</label><input type="range" id="glassY" min="-0.30" max="0.05" step="0.005">
+<span class="stat" id="glassTxt"></span><span class="hint">verschuif tot de streep op de punten van het glas ligt (rolmaat 21-10: de bol 8–10 cm vóór het glas, het meetpunt van de lidar dus 4–8 cm)</span></div>
+<main>
+<section><h2>Zijaanzicht over de schermbreedte (Y = van het glas de kamer in, Z = hoogte)</h2><canvas id="side" width="760" height="560"></canvas>
+<p class="hint">Groen: het zichtveld van de lidar (−7° tot +52° van zijn draaivlak). Grijs: de ruwe punten van de laatste seconde (geen kamerfilter, geen afkapgrens; vlak bij het glas allemaal, verder weg een steekproef). Rood gestippeld: de afkapgrens van de dienst (roi). Oranje: de kijkrichting van de camera (boven, midden, onder van het beeld). Blauwe band onderaan: de zone.</p></section>
+<section><h2>Vooraanzicht van het glas</h2><canvas id="front" width="760" height="560"></canvas>
+<p class="hint">Groen = dit deel van het glas valt in het zichtveld, rood = niet. Punten: wat de lidar in de laag van 1 cm achter tot 5 cm vóór de glaslijn ziet (de laatste seconde, alle punten), donkerder = dichter bij de lijn. Schuif de glaslijn tot de rand van het scherm en de S3 verschijnen. Bij elke stip hoeveel graden hij binnen (+) of onder (−) de onderrand van het zichtveld ligt.</p></section>
+</main>
+<script>
+const $=id=>document.getElementById(id),C=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let S=null,glassY=null;
+try{const g=localStorage.getItem("afstelGlassY");if(g!==null)glassY=parseFloat(g)}catch(e){}
+$("glassY").addEventListener("input",e=>{glassY=parseFloat(e.target.value);try{localStorage.setItem("afstelGlassY",String(glassY))}catch(_){};draw()});
+const nl=(v,d=1)=>v.toFixed(d).replace(".",",");
+// elevation (degrees) of a window-frame point seen from the lidar: sensor = rows^T (w - t), from the sensor's x-y plane
+function elev(x,y,z){const R=S.rows,t=S.t,d=[x-t[0],y-t[1],z-t[2]];const s=[0,1,2].map(j=>R[0][j]*d[0]+R[1][j]*d[1]+R[2][j]*d[2]);
+return Math.atan2(s[2],Math.hypot(s[0],s[1]))*180/Math.PI}
+const LO=-7,HI=52;
+function frame(cv,x0,x1,y0,y1){const w=cv.width,h=cv.height,sx=(w-50)/(x1-x0),sy=(h-40)/(y1-y0),s=Math.min(sx,sy);
+const ox=40+((w-50)-s*(x1-x0))/2,oy=10+((h-40)-s*(y1-y0))/2;return {s,P:(a,b)=>[ox+(a-x0)*s,oy+(y1-b)*s],x0,x1,y0,y1}}
+function grid(c,F,step,lab){c.strokeStyle=C("--line");c.lineWidth=1;c.fillStyle=C("--mute");c.font="11px system-ui";
+for(let a=Math.ceil(F.x0/step)*step;a<=F.x1+1e-9;a+=step){const [p,q]=F.P(a,F.y0),[,r]=F.P(a,F.y1);c.beginPath();c.moveTo(p,q);c.lineTo(p,r);c.stroke();if(Math.abs(a/0.5-Math.round(a/0.5))<1e-6)c.fillText(nl(a,1),p-8,q+12)}
+for(let b=Math.ceil(F.y0/step)*step;b<=F.y1+1e-9;b+=step){const [p,q]=F.P(F.x0,b),[r]=F.P(F.x1,b);c.beginPath();c.moveTo(p,q);c.lineTo(r,q);c.stroke();if(Math.abs(b/0.5-Math.round(b/0.5))<1e-6)c.fillText(nl(b,1),p-30,q+4)}}
+function drawSide(){const cv=$("side"),c=cv.getContext("2d");c.clearRect(0,0,cv.width,cv.height);
+const sc=S.screen,xm=(sc.x0+sc.x1)/2,F=frame(cv,-0.5,1.8,0.3,2.6);
+const step=0.02;for(let y=F.x0;y<F.x1;y+=step)for(let z=F.y0;z<F.y1;z+=step){const e=elev(xm,y+step/2,z+step/2);
+c.fillStyle=(e>=LO&&e<=HI)?C("--band"):C("--blind");const [p,q]=F.P(y,z+step);c.fillRect(p,q,step*F.s+0.5,step*F.s+0.5)}
+grid(c,F,0.1);
+const z=S.zone;c.fillStyle=C("--glass");c.globalAlpha=.25;{const [p,q]=F.P(z[1],0.36),[r]=F.P(z[2],0.36);c.fillRect(p,q-6,r-p,6)}c.globalAlpha=1;
+c.fillStyle=C("--pt");for(const [y,zz] of S.side){const [p,q]=F.P(y,zz);c.fillRect(p-1,q-1,2,2)}
+c.setLineDash([6,4]);c.strokeStyle=C("--roi");c.lineWidth=1.5;{const [p,q]=F.P(S.roiY[0],F.y0),[,r]=F.P(S.roiY[0],F.y1);c.beginPath();c.moveTo(p,q);c.lineTo(p,r);c.stroke();
+c.fillStyle=C("--roi");c.fillText("afkapgrens",p+4,r+12)}c.setLineDash([]);
+c.strokeStyle=C("--screen");c.lineWidth=4;{const [p,q]=F.P(0,sc.z0),[,r]=F.P(0,sc.z1);c.beginPath();c.moveTo(p,q);c.lineTo(p,r);c.stroke();c.fillStyle=C("--screen");c.fillText("schermvlak (config)",p+6,r)}
+c.strokeStyle=C("--glass");c.lineWidth=2;c.setLineDash([3,3]);{const [p,q]=F.P(glassY,sc.z0-0.1),[,r]=F.P(glassY,sc.z1+0.1);c.beginPath();c.moveTo(p,q);c.lineTo(p,r);c.stroke();c.fillStyle=C("--glass");c.fillText("glas",p-28,r-4)}c.setLineDash([]);
+if(S.camera){const k=S.camera,[cp,cq]=F.P(k.centre[1],k.centre[2]);c.strokeStyle=C("--cam");c.lineWidth=1.5;
+for(const d of [k.top,k.middle,k.bottom]){const [p,q]=F.P(k.centre[1]+d[1]*2.5,k.centre[2]+d[2]*2.5);c.beginPath();c.moveTo(cp,cq);c.lineTo(p,q);c.stroke()}
+c.fillStyle=C("--cam");c.beginPath();c.arc(cp,cq,5,0,7);c.fill();c.fillText("camera",cp+7,cq-6)}
+const t=S.t,ax=[S.rows[0][2],S.rows[1][2],S.rows[2][2]],[lp,lq]=F.P(t[1],t[2]),[ap,aq]=F.P(t[1]+ax[1]*0.25,t[2]+ax[2]*0.25);
+c.strokeStyle=C("--ink");c.lineWidth=2;c.beginPath();c.moveTo(lp,lq);c.lineTo(ap,aq);c.stroke();c.fillStyle=C("--ink");c.beginPath();c.arc(lp,lq,6,0,7);c.fill();c.fillText("lidar",lp+8,lq-8)}
+function drawFront(){const cv=$("front"),c=cv.getContext("2d");c.clearRect(0,0,cv.width,cv.height);
+const sc=S.screen,F=frame(cv,sc.x0-0.3,sc.x1+0.3,sc.z0-0.3,sc.z1+0.3),step=0.02;let vis=0,all=0;
+for(let x=F.x0;x<F.x1;x+=step)for(let z=F.y0;z<F.y1;z+=step){const e=elev(x+step/2,glassY,z+step/2),ok=e>=LO&&e<=HI;
+const inside=x+step/2>=sc.x0&&x+step/2<=sc.x1&&z+step/2>=sc.z0&&z+step/2<=sc.z1;if(inside){all++;if(ok)vis++}
+c.fillStyle=inside?(ok?C("--bandIn"):C("--blindIn")):(ok?C("--band"):C("--blind"));const [p,q]=F.P(x,z+step);c.fillRect(p,q,step*F.s+0.5,step*F.s+0.5)}
+grid(c,F,0.1);
+for(const [x,z,y] of S.front){const d=y-glassY;if(d<-0.01||d>0.05)continue;const [p,q]=F.P(x,z);c.globalAlpha=Math.max(.3,1-d/0.06);c.fillStyle=C("--near");c.fillRect(p-1.5,q-1.5,3,3)}c.globalAlpha=1;
+c.strokeStyle=C("--screen");c.lineWidth=2;{const [p,q]=F.P(sc.x0,sc.z1),[r,s]=F.P(sc.x1,sc.z0);c.strokeRect(p,q,r-p,s-q)}
+const rows=[];c.font="12px system-ui";
+for(const v of [0.1,0.5,0.9]){let worst=99;for(const u of [0.1,0.5,0.9]){const x=sc.x0+u*(sc.x1-sc.x0),z=sc.z1-v*(sc.z1-sc.z0),e=elev(x,glassY,z);worst=Math.min(worst,e-LO);
+const [p,q]=F.P(x,z),m=e-LO;c.fillStyle=m>=0?C("--ok"):C("--roi");c.beginPath();c.arc(p,q,5,0,7);c.fill();c.fillStyle=C("--ink");c.fillText(`${m>=0?"+":""}${nl(m,1)}°`,p+8,q+4)}rows.push(worst)}
+$("cov").textContent=all?Math.round(100*vis/all)+" %":"–";$("cov").className=vis/all>0.95?"good":"warn";
+$("rows").textContent=rows.map(r=>`${r>=0?"+":""}${nl(r,1)}°`).join(" / ");$("rows").className=Math.min(...rows)>=1?"good":"warn"}
+function draw(){if(!S)return;if(glassY===null)glassY=Math.round((S.t[1]-0.06)*200)/200;$("glassY").value=glassY;$("glassTxt").textContent=`${nl(glassY,3)} m (${nl((S.t[1]-glassY)*100,0)} cm achter de lidar)`;
+drawSide();drawFront();
+const k=S.tilt;$("tilt").textContent=k?`${nl(k.deg,1)}°`:"geen IMU";$("tilt").title=k?`naar het glas toe ${nl(k.towardsGlassDeg,1)}°, zijwaarts ${nl(k.sidewaysDeg,1)}°`:"";
+$("src").textContent=`${S.side.length} punten in de doorsnede · ${S.imu?"IMU live":"zonder IMU: de stand uit de montage"}`}
+async function tick(){try{S=await (await fetch("afstel.json?glass="+(glassY===null?0:glassY))).json();draw()}catch(e){$("src").textContent="geen verbinding: "+e.message}setTimeout(tick,300)}
+tick();
+</script></body></html>

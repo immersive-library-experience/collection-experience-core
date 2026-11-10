@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "_comment": "Copy to profiles/<profile>/mid360.<installation>.json. All positions in metres in the window frame: X along the facade, + to the right as a visitor on the street sees it, 0 = middle of the screens; Y out into the street from the glass; Z up from the pavement. docs/beeldengeluid-mid360-bediening.md says what to measure and check on day one.",
+  "_lidar": "ip empty = the first Mid-360 that answers (python -m collectionkit_sensors.mid360_service --discover); hostIp empty = this PC's address towards it. configure false = take the lidar as Livox Viewer left it.",
+  "lidar": { "ip": "", "hostIp": "", "pointPort": 56301, "configure": true, "dropTagged": false, "frameSeconds": 0.1 },
+  "_mount": "axisToStreet: rotation axis level and square to the glass, pointing into the street, connector side down. position = the optical centre. After a calibration: rows and t instead.",
+  "mount": { "preset": "axisToStreet", "position": [0.0, 0.6, 3.4] },
+  "screen": { "x0": -1.012, "x1": 1.012, "z0": 0.86, "z1": 2.04 },
+  "roi": { "x": [-3.5, 3.5], "y": [0.05, 5.0], "z": [0.08, 2.5] },
+  "background": { "voxel": 0.1, "tau": 30, "warmup": 3, "threshold": 0.3, "protectRadius": 0.7 },
+  "_body": "handDrop, eyeBelowTop and eyeForward are the cursor's calibration: stand, point at the corners, adjust until the cursor sits where the finger points.",
+  "body": { "armRadius": 0.26, "forwardMin": 0.18, "minArmPoints": 3, "handDrop": 0.0, "eyeBelowTop": 0.1, "eyeForward": 0.04, "maxArms": 4 },
+  "_accumulate": "frames measured together for someone standing still (a hand is a handful of points per frame); someone walking is measured on the newest frame alone.",
+  "accumulate": 3,
+  "zone": { "halfWidth": 1.2, "yMin": 0.3, "yMax": 2.5, "engageWithin": 1.0 },
+  "gestures": {
+    "enabled": true,
+    "margin": 0.15, "minReach": 0.18, "minHandHeight": 0.55, "lostAfter": 0.35, "followGate": 0.3,
+    "dwellSeconds": 1.5, "dwellRadius": 0.06, "selectCooldown": 1.0,
+    "pushSettle": 0.3, "pushDelta": 0.1, "pushWindow": 0.6, "releaseDelta": 0.07, "releaseWindow": 0.4, "reachSmooth": 0.5,
+    "tapSeconds": 0.7, "tapRadius": 0.04, "swipeSpeed": 1.2, "twoArmZoom": true,
+    "smoothCutoff": 0.6, "smoothBeta": 0.25, "eyeCutoff": 0.4, "eyeBeta": 0.8
+  },
+  "_presence": "true: this service sends /person and /engage (it replaces the radars); false: hands only, the radar service keeps presence.",
+  "presence": true,
+  "osc": "127.0.0.1:7401",
+  "view": { "port": 7413 },
+  "telemetry": "",
+  "instance": "mid360"
+}

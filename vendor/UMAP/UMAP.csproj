@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Vendored fork of curiosity-ai/umap-csharp (MIT — see LICENSE in this directory).
+       See VENDORED.md for the list of local modifications (endless-loop guard, configurable
+       minDist/spread via curve fit, caller-supplied initial embedding for PCA init). -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>UMAP</RootNamespace>
+    <AssemblyName>UMAP</AssemblyName>
+    <Description>Vendored UMAP implementation (MIT, curiosity-ai/umap-csharp) with CollectionWall patches.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+
+</Project>

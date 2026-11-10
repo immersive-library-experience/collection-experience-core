@@ -1,0 +1,6 @@
+.venv/
+models/
+__pycache__/
+*.pyc
+tests/synthetic.mp4
+.pytest_cache/
