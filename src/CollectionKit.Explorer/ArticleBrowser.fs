@@ -21,32 +21,20 @@ module ArticleBrowser =
     let mutable enabled = false
     /// seconds without a touch or a page change before the window closes itself
     let mutable idleSeconds = 120.0
-    /// Delpher's page reduced to the article viewer: no site header, menu, side bar or footer.
-    /// Off until the KB has said this still counts as "reading it on Delpher" (renderer
-    /// "articleBrowserFocus": "true")
-    let mutable focus = false
-
-    /// What the focused view hides — Delpher's own class names, so a redesign of Delpher switches
-    /// it off harmlessly (nothing matches, the full page shows)
-    let private focusCss =
-        String.concat "
-"
-            [ "header.js-header-container, footer.footer, nav.object-view-side-bar, section.object-view-menu,"
-              ".back-to-list, .object-view-top-block__links-wrapper, .visited-alert, .menu__backdrop { display: none !important; }"
-              ".view-content, .right-column, .bkt-mvc-imageAction { width: 100% !important; max-width: none !important; margin: 0 !important; }"
-              "body { overflow: hidden !important; }" ]
-
-    let private focusScript =
-        "(function(){function f(){var s=document.createElement('style');s.textContent=" + System.Text.Json.JsonSerializer.Serialize focusCss + ";document.head.appendChild(s);}"
-        + "if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',f);}else{f();}})();"
-
-    let private allowedHosts = [ "delpher.nl"; "kb.nl" ]
-
-    /// Only the KB's own pages are shown — the article, and what it links to on Delpher
+    /// Only the KB's own pages are shown: Delpher itself, and resolver.kb.nl — the permanent link
+    /// every article opens with, which sends on to Delpher. Delpher is shown whole: the KB does not
+    /// allow it reduced to its article viewer (overleg 12-11-2026), more than 150 characters only
+    /// in Delpher's own context.
     let isAllowed (url: string) =
         match Uri.TryCreate(url, UriKind.Absolute) with
-        | true, u -> allowedHosts |> List.exists (fun h -> u.Host = h || u.Host.EndsWith("." + h))
+        | true, u when u.Scheme = "https" || u.Scheme = "http" ->
+            u.Host = "delpher.nl" || u.Host.EndsWith ".delpher.nl" || u.Host = "resolver.kb.nl"
         | _ -> false
+
+    /// seconds a page may take before the window says Delpher cannot be reached
+    let mutable loadTimeoutSeconds = 20.0
+    /// seconds the "not reachable" message stays before the window closes itself
+    let mutable unreachableSeconds = 8.0
 
     // ── Windows touch injection, for the lidar's fingers ─────────────────────
     [<Struct; StructLayout(LayoutKind.Sequential)>]
@@ -135,13 +123,34 @@ module ArticleBrowser =
         bar.Controls.Add(title)
         title.BringToFront()
         let web = new WebView2(Dock = DockStyle.Fill)
+        // the KB cannot promise Delpher is always there, and nothing may be cached (yet): when it
+        // does not answer, say so plainly and point at the QR code the story behind shows
+        let unreachable = new Label(Dock = DockStyle.Fill, Visible = false, BackColor = Color.Black,
+                                    ForeColor = Color.White, TextAlign = ContentAlignment.MiddleCenter,
+                                    Font = new Font("Segoe UI", 34f, FontStyle.Bold),
+                                    Text = "Delpher is even niet bereikbaar.\n\nScan de QR-code om het artikel op je telefoon te lezen.")
+        unreachable.Click.Add(fun _ -> f.Close())
         f.Controls.Add(web)
+        f.Controls.Add(unreachable)
         f.Controls.Add(bar)
         bar.BringToFront()
+        let mutable loaded = false
+        let mutable failedAt : DateTime option = None
+        let opened = DateTime.UtcNow
+        let fail (why: string) =
+            if failedAt.IsNone then
+                failedAt <- Some DateTime.UtcNow
+                eprintfn $"article browser: Delpher not reachable ({why})"
+                unreachable.Visible <- true
+                unreachable.BringToFront()
+                bar.BringToFront()
 
         let idle = new Timer(Interval = 1000)
         idle.Tick.Add(fun _ ->
-            if (DateTime.UtcNow - lastActivity).TotalSeconds > idleSeconds then f.Close())
+            if not loaded && (DateTime.UtcNow - opened).TotalSeconds > loadTimeoutSeconds then fail "no page in time"
+            match failedAt with
+            | Some at when (DateTime.UtcNow - at).TotalSeconds > unreachableSeconds -> f.Close()
+            | _ -> if (DateTime.UtcNow - lastActivity).TotalSeconds > idleSeconds then f.Close())
         f.FormClosed.Add(fun _ ->
             idle.Stop()
             idle.Dispose()
@@ -156,7 +165,6 @@ module ArticleBrowser =
                 core.Settings.AreDevToolsEnabled <- false
                 core.Settings.IsStatusBarEnabled <- false
                 core.Settings.IsZoomControlEnabled <- true
-                if focus then core.AddScriptToExecuteOnDocumentCreatedAsync focusScript |> ignore
                 // the KB's pages only; a link elsewhere does nothing
                 core.NavigationStarting.Add(fun n ->
                     touched ()
@@ -167,9 +175,13 @@ module ArticleBrowser =
                 // nothing leaves the kiosk
                 core.DownloadStarting.Add(fun d -> d.Cancel <- true)
                 core.ContentLoading.Add(fun _ -> touched ())
+                core.NavigationCompleted.Add(fun n ->
+                    if n.IsSuccess && n.HttpStatusCode < 500 then loaded <- true
+                    elif not n.IsSuccess && n.WebErrorStatus = CoreWebView2WebErrorStatus.OperationCanceled then ()   // our own refusal of another site
+                    elif not loaded then fail (if n.IsSuccess then $"HTTP {n.HttpStatusCode}" else string n.WebErrorStatus))
                 core.Navigate url
             else
-                title.Text <- $"Delpher kan hier niet geopend worden: {e.InitializationException.Message}")
+                fail $"WebView2: {e.InitializationException.Message}")
 
         // cookie consent and the like survive between visitors: one data folder per machine
         let dataFolder = Path.Combine(Environment.GetFolderPath Environment.SpecialFolder.LocalApplicationData, "CollectionExplorer", "webview2")
@@ -182,7 +194,7 @@ module ArticleBrowser =
                     if t.IsCompletedSuccessfully then
                         f.BeginInvoke(fun () -> web.EnsureCoreWebView2Async(t.Result) |> ignore) |> ignore
                     else
-                        f.BeginInvoke(fun () -> title.Text <- "Delpher kan hier niet geopend worden: WebView2 ontbreekt") |> ignore),
+                        f.BeginInvoke(fun () -> fail "WebView2 runtime missing") |> ignore),
                               TaskScheduler.Default) |> ignore)
         current <- Some f
         f.Show owner

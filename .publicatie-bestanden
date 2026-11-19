@@ -177,6 +177,10 @@ src/CollectionKit.Rendering/ThemeFile.fs
 tools/kiosk/install-startup.ps1
 tools/kiosk/run-kiosk.ps1
 tools/kiosk/set-install.ps1
+tools/monitor/README.md
+tools/monitor/ingest_stub.py
+tools/monitor/test_uploader.py
+tools/monitor/uploader.py
 vendor/UMAP/DefaultRandomGenerator.cs
 vendor/UMAP/DistanceCalculation.cs
 vendor/UMAP/FastRandom.cs

@@ -216,6 +216,9 @@ let private screenshot (profile: ExplorerProfile) (scene: Scene.Scene) (searchPr
     // window does (logical viewport = physical / scale, the canvas scaled up)
     let physicalW, physicalH = defaultArg size (1600, 1000)
     let width, height = int (float32 physicalW / uiScale), int (float32 physicalH / uiScale)
+    // the KB's limits are in device pixels, as on the wall
+    Rendering.Rights.thumbMax <- 200f / uiScale
+    Rendering.Rights.deviceScale <- uiScale
     // The cloud camera comes from the same helper the interactive host uses — immersed opening
     // view, or the focus work centred for a network stage
     let home = Scene.cameraFor scene layoutName (float32 width) (float32 height) stage
@@ -306,7 +309,7 @@ let main argv =
 
     match arg "--profile" with
     | None ->
-        eprintfn "usage: CollectionKit.Explorer --profile <profile.json> [--windowed] [--osc-port 7401] [--input-log]"
+        eprintfn "usage: CollectionKit.Explorer --profile <profile.json> [--windowed [--maximized]] [--osc-port 7401] [--input-log]"
         eprintfn "                              [--kiosk] [--monitor N|span|0,1,2,3] [--ui-scale 1.5] [--telemetry <dir>] [--cpu]"
         eprintfn "                              [--select-method panel|lift|lift-lidar]"
         eprintfn "                              [--theme theme.json] [--select index | --immersed index | --network index]"
@@ -500,11 +503,6 @@ let main argv =
                  | true, v -> v.Trim().ToLowerInvariant() = "true"
                  | _ -> false)
             ArticleBrowser.idleSeconds <- float (rendererFloat "articleBrowserIdle" 120f)
-            ArticleBrowser.focus <-
-                argv |> Array.contains "--article-browser-focus"   // for a trial without touching the profile
-                || (match profile.Renderer.TryGetValue "articleBrowserFocus" with
-                    | true, v -> v.Trim().ToLowerInvariant() = "true"
-                    | _ -> false)
             use form = new ExplorerForm(scene, searchProvider, profile.Name, profile.DefaultLayout,
                                         registry, profile.ResolvedBundlePath, swarm, windowed, oscPort, inputLog,
                                         kiosk, monitor, uiScale, gpu, selectMethod, profile.ProfileDirectory, loadWall, telemetry,

@@ -340,6 +340,9 @@ let private isCard (kind: string) = kind = "news" || kind = "movement"
 module Rights =
     /// 200 device pixels in the canvas's logical pixels: the host divides by its ui scale
     let mutable thumbMax = 200f
+    /// device pixels per logical pixel (the host's ui scale): the page background's blur and
+    /// maximum height are set in device pixels, because readability depends on the size on the glass
+    let mutable deviceScale = 1f
 
 let private freeOfRights (item: CollectionKit.Core.CollectionItem) =
     match item.Fields.TryGetValue "rechten" with
@@ -358,19 +361,22 @@ let private drawPageThumb (canvas: SKCanvas) (bitmap: SKBitmap) (area: SKRect) (
     canvas.DrawBitmap(bitmap, dst, paint)
     dst
 
-/// The article's rectangle on its printed page (field "knip": x y w h as fractions of the page),
-/// when the bundle carries the page behind a news item (CollectionKit.Import.Delpher --pages).
-let private clipOf (item: CollectionKit.Core.CollectionItem) =
-    match item.Fields.TryGetValue "knip" with
+/// The article's own zones on its printed page (field "zones": "x y w h;x y w h", fractions of
+/// the page, as Delpher's viewer outlines them), set only for an article free of rights.
+let private zonesOf (item: CollectionKit.Core.CollectionItem) =
+    match item.Fields.TryGetValue "zones" with
     | true, v ->
-        let p =
-            v.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-            |> Array.choose (fun s ->
-                match Single.TryParse(s, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
-                | true, f -> Some f
-                | _ -> None)
-        if p.Length = 4 then Some(SKRect(p[0], p[1], p[0] + p[2], p[1] + p[3])) else None
-    | _ -> None
+        v.Split(';', StringSplitOptions.RemoveEmptyEntries)
+        |> Array.choose (fun zone ->
+            let p =
+                zone.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                |> Array.choose (fun s ->
+                    match Single.TryParse(s, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
+                    | true, f -> Some f
+                    | _ -> None)
+            if p.Length = 4 then Some(SKRect(p[0], p[1], p[0] + p[2], p[1] + p[3])) else None)
+        |> List.ofArray
+    | _ -> []
 
 /// The duotone of the printed pages (pageDuotone): luminance mapped onto ink → paper, mixed
 /// with the original by the strength. Built once per setting, not per page.
@@ -399,39 +405,56 @@ let private pageFilter () =
                     [| 0f; 0f; 0f; 1f; 0f |] ])
     duotoneFilter
 
-/// A news item's printed page inside `rect`: the whole page behind a veil of `dim`, the article
-/// itself sharp and lit in front of it — the original as the card's backdrop, the way a sleeve
-/// stands behind an album. Returns where the article (or, without a clip, the page) landed.
-let private drawPage (canvas: SKCanvas) (bitmap: SKBitmap) (clip: SKRect option) (rect: SKRect) (dim: byte) =
-    let bw, bh = float32 bitmap.Width, float32 bitmap.Height
+/// The page background blurred once at its own resolution (the blur is set in device pixels on
+/// the glass and converted to the background's pixels), kept for the frames that follow.
+let mutable private backdropKey = struct (0, -1)
+let mutable private backdropImage : SKImage = null
+let private blurredBackdrop (bitmap: SKBitmap) (sigma: float32) =
+    let key = struct (Runtime.CompilerServices.RuntimeHelpers.GetHashCode bitmap, int (round (sigma * 20f)))
+    if key <> backdropKey || isNull backdropImage then
+        if not (isNull backdropImage) then backdropImage.Dispose()
+        backdropImage <-
+            if sigma < 0.05f then SKImage.FromBitmap bitmap
+            else
+                use surface = SKSurface.Create(SKImageInfo(bitmap.Width, bitmap.Height))
+                use blur = SKImageFilter.CreateBlur(sigma, sigma, SKShaderTileMode.Clamp)
+                use paint = new SKPaint(ImageFilter = blur)
+                surface.Canvas.Clear SKColors.Black
+                surface.Canvas.DrawBitmap(bitmap, 0f, 0f, paint)
+                surface.Snapshot()
+        backdropKey <- key
+    backdropImage
+
+/// A newspaper article's printed page in `area` (overleg KB 12-11-2026): the bundle's small
+/// rendition blurred and dimmed (pageBackdropBlur, pageBackdropDim) so the running text cannot be
+/// read, never taller than pageBackdropMax device pixels, centred; and for an article free of
+/// rights its own zones on top, sharp and in place, from the hi-res page that carries nothing but
+/// those zones. Returns the page's rectangle and whether the article itself is readable.
+let private drawNewsPage (canvas: SKCanvas) (scene: Scene) (item: int) (backdrop: SKBitmap) (area: SKRect) =
+    let info = scene.Bundle.Items[item]
+    let bw, bh = float32 backdrop.Width, float32 backdrop.Height
+    let maxH = float32 pageBackdropMax / Rights.deviceScale
+    let s = min (area.Width / bw) (min area.Height maxH / bh)
+    let w, h = bw * s, bh * s
+    let page = SKRect(area.MidX - w / 2f, area.MidY - h / 2f, area.MidX + w / 2f, area.MidY + h / 2f)
+    let sigma = float32 pageBackdropBlur * bh / max 1f (h * Rights.deviceScale)
     use paint = new SKPaint(FilterQuality = SKFilterQuality.High, ColorFilter = pageFilter ())
-    let fit (srcW: float32) (srcH: float32) (area: SKRect) =
-        let s = min (area.Width / srcW) (area.Height / srcH)
-        let w, h = srcW * s, srcH * s
-        SKRect(area.MidX - w / 2f, area.MidY - h / 2f, area.MidX + w / 2f, area.MidY + h / 2f)
-    canvas.Save() |> ignore
-    canvas.ClipRect rect
-    let pageRect = fit bw bh rect
-    canvas.DrawBitmap(bitmap, pageRect, paint)
-    if dim > 0uy then
-        use veil = new SKPaint(Color = SKColors.Black.WithAlpha dim)
-        canvas.DrawRect(rect, veil)
-    let landed =
-        match clip with
-        | Some c ->
-            let src = SKRect(c.Left * bw, c.Top * bh, c.Right * bw, c.Bottom * bh)
-            let inset = if dim > 0uy then 0.08f else 0.03f
-            let area = SKRect(rect.Left + rect.Width * inset, rect.Top + rect.Height * inset,
-                              rect.Right - rect.Width * inset, rect.Bottom - rect.Height * inset)
-            let dst = fit src.Width src.Height area
-            if dim > 0uy then
-                use shadow = new SKPaint(Color = SKColors.Black.WithAlpha 170uy, MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 16f))
-                canvas.DrawRect(SKRect(dst.Left + 4f, dst.Top + 10f, dst.Right + 4f, dst.Bottom + 10f), shadow)
-            canvas.DrawBitmap(bitmap, src, dst, paint)
-            dst
-        | None -> pageRect
-    canvas.Restore()
-    landed
+    canvas.DrawImage(blurredBackdrop backdrop sigma, page, paint)
+    if pageBackdropDim > 0.0 then
+        use veil = new SKPaint(Color = SKColors.Black.WithAlpha(byte (255.0 * min 1.0 pageBackdropDim)))
+        canvas.DrawRect(page, veil)
+    let zones = if freeOfRights info then zonesOf info else []
+    let readable =
+        match zones, Scene.fullImageFor scene item with
+        | _ :: _, Some zonesOnly when Scene.hasHiRes scene item ->
+            let zw, zh = float32 zonesOnly.Width, float32 zonesOnly.Height
+            for z in zones do
+                let src = SKRect(z.Left * zw, z.Top * zh, z.Right * zw, z.Bottom * zh)
+                let dst = SKRect(page.Left + z.Left * w, page.Top + z.Top * h, page.Left + z.Right * w, page.Top + z.Bottom * h)
+                canvas.DrawBitmap(zonesOnly, src, dst, paint)
+            true
+        | _ -> false
+    page, readable
 
 /// Screen rectangle of an item. Card kinds render as landscape text cards; everything else as a
 /// portrait cover with the item's real aspect ratio. depthScale (3D layouts) shrinks items with
@@ -958,11 +981,11 @@ let private liftLayout (item: CollectionKit.Core.CollectionItem) (aspectW: float
       TitleSize = titleSize; SubSize = subSize; BodySize = bodySize; Pad = pad
       Fits = bodyAll.Length <= maxBodyLines && maxBodyLines >= 0 }
 
-/// The size of a protected article's page thumbnail on its lifted panel, kept free of text; (0, 0) for any other item.
+/// The size of a newspaper article's page thumbnail on its lifted panel, kept free of text; (0, 0) for any other item.
 let private liftThumbSize (scene: Scene) (i: int) =
     let item = scene.Bundle.Items[i]
     match scene.Thumbs[i] with
-    | Some bitmap when item.Kind = "news" && item.MediaFile <> "" && not (freeOfRights item) ->
+    | Some bitmap when item.Kind = "news" && item.MediaFile <> "" ->
         let s = min 1f (min (Rights.thumbMax / float32 bitmap.Width) (Rights.thumbMax / float32 bitmap.Height))
         float32 bitmap.Width * s, float32 bitmap.Height * s
     | _ -> 0f, 0f
@@ -1042,23 +1065,163 @@ let private fieldOr (item: CollectionKit.Core.CollectionItem) (key: string) (fal
     | true, v -> v
     | _ -> fallback
 
-/// Museum label under a hung object: italic serif title, small sans line below it.
-let private drawLabel (canvas: SKCanvas) (rect: SKRect) (minHeight: float32) (title: string) (sub: string) (subColor: SKColor) (alpha: byte) =
+/// The text size of the label under a hung object of this height
+let private labelSize (rect: SKRect) = max 9f (min 15f (rect.Height / 8f))
+
+/// The widest a title runs before it breaks to a second line: one and a half frames
+let private labelTitleCap (rect: SKRect) = max (rect.Width * 1.5f) (labelSize rect * 9f)
+
+/// A label's title on its lines, balanced: when the words need exactly two lines, the break goes
+/// where the two lines are closest in width ("Koning / Willem II", not "Koning Willem / II").
+/// A title that does not fit keeps the plain wrap with its "…"; on a single line that cut can
+/// leave next to nothing ("Het…" for "Het Sint-Nicolaasfeest"), so a line that would stay under
+/// 60% of its width is cut inside the word instead. Cached like the other wraps.
+let private labelLines = Collections.Generic.Dictionary<struct (string * int * int * int), string list>()
+
+let private wrapLabel (paint: SKPaint) (text: string) (maxWidth: float32) (maxLines: int) =
+    let key = struct (text, int (paint.TextSize * 4f), int maxWidth, maxLines)
+    match labelLines.TryGetValue key with
+    | true, lines -> lines
+    | _ ->
+        if labelLines.Count > 20000 then labelLines.Clear()
+        let plain = wrapText paint text maxWidth maxLines
+        let words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        let lines =
+            if plain.Length = 2 && String.concat " " plain = String.Join(" ", words) then
+                let breaks =
+                    [ for k in 1 .. words.Length - 1 do
+                        let first, second = String.Join(" ", words[.. k - 1]), String.Join(" ", words[k ..])
+                        let widest = max (paint.MeasureText first) (paint.MeasureText second)
+                        if widest <= maxWidth then yield widest, [ first; second ] ]
+                if breaks.IsEmpty then plain else breaks |> List.minBy fst |> snd
+            elif maxLines = 1 && plain.Length = 1 && plain.Head.EndsWith "…" && paint.MeasureText plain.Head < maxWidth * 0.6f then
+                let joined = String.Join(" ", words)
+                let mutable n = joined.Length - 1
+                while n > 1 && paint.MeasureText(joined.Substring(0, n).TrimEnd() + "…") > maxWidth do
+                    n <- n - 1
+                [ joined.Substring(0, n).TrimEnd() + "…" ]
+            else plain
+        // a single word wider than the label's room cannot wrap and would stick out into the
+        // label beside it ("stadshistorieschrijver" under a narrow portrait): cut it inside the word
+        let lines =
+            lines
+            |> List.map (fun line ->
+                let bare = line.TrimEnd '…'
+                if paint.MeasureText bare <= maxWidth + 1f then line
+                else
+                    let mutable n = bare.Length - 1
+                    while n > 1 && paint.MeasureText(bare.Substring(0, n).TrimEnd() + "…") > maxWidth do
+                        n <- n - 1
+                    bare.Substring(0, n).TrimEnd() + "…")
+        labelLines[key] <- lines
+        lines
+
+/// The width a label takes when nothing is in its way (the widest of its title lines and the line
+/// under it), by texts and size: measured once, a later frame costs a lookup
+let private labelWidths = Collections.Generic.Dictionary<struct (string * string * int * int), float32>()
+
+let private labelNaturalWidth (rect: SKRect) (title: string) (sub: string) =
+    let size = labelSize rect
+    let maxWidth = labelTitleCap rect
+    let key = struct (title, sub, int (size * 4f), int maxWidth)
+    match labelWidths.TryGetValue key with
+    | true, w -> w
+    | _ ->
+        if labelWidths.Count > 20000 then labelWidths.Clear()
+        use titlePaint = new SKPaint(TextSize = size, Typeface = typefaceOf serifFamily SKFontStyle.Italic)
+        use subPaint = new SKPaint(TextSize = size * 0.78f, Typeface = typefaceOf sansFamily SKFontStyle.Normal)
+        let titleW = wrapLabel titlePaint title maxWidth 2 |> List.fold (fun acc line -> max acc (titlePaint.MeasureText line)) 0f
+        let w = max titleW (if sub = "" then 0f else subPaint.MeasureText sub)
+        labelWidths[key] <- w
+        w
+
+/// The width of a label's title when it stands on one line, uncut, and of the line under it
+let private labelOneLineWidths = Collections.Generic.Dictionary<struct (string * string * int), struct (float32 * float32)>()
+
+let private labelOneLine (rect: SKRect) (title: string) (sub: string) =
+    let size = labelSize rect
+    let key = struct (title, sub, int (size * 4f))
+    match labelOneLineWidths.TryGetValue key with
+    | true, widths -> widths
+    | _ ->
+        if labelOneLineWidths.Count > 20000 then labelOneLineWidths.Clear()
+        use titlePaint = new SKPaint(TextSize = size, Typeface = typefaceOf serifFamily SKFontStyle.Italic)
+        use subPaint = new SKPaint(TextSize = size * 0.78f, Typeface = typefaceOf sansFamily SKFontStyle.Normal)
+        let widths = struct (titlePaint.MeasureText title, (if sub = "" then 0f else subPaint.MeasureText sub))
+        labelOneLineWidths[key] <- widths
+        widths
+
+/// How far a label reaches below its object: the title on `titleLines` lines and the line under it
+let private labelHeight (rect: SKRect) (titleLines: int) (hasSub: bool) =
+    let size = labelSize rect
+    size * (1.3f + 1.15f * float32 (if hasSub then titleLines else max 0 (titleLines - 1)) + 0.3f)
+
+/// The line under a title on one line of `room` wide: of "maker · year" the maker gives way and
+/// the year stays ("naar Jan Ver… · 1686"); any other line is cut at a word. Cached like the wraps.
+let private labelSubs = Collections.Generic.Dictionary<struct (string * int * int), string>()
+
+let private fitSub (paint: SKPaint) (sub: string) (room: float32) =
+    let key = struct (sub, int (paint.TextSize * 4f), int room)
+    match labelSubs.TryGetValue key with
+    | true, fitted -> fitted
+    | _ ->
+        if labelSubs.Count > 20000 then labelSubs.Clear()
+        let cut = sub.LastIndexOf " · "
+        let fitted =
+            if cut > 0 then
+                let head, tail = sub.Substring(0, cut), sub.Substring cut
+                let mutable n = head.Length - 1
+                while n > 1 && paint.MeasureText(head.Substring(0, n).TrimEnd() + "…" + tail) > room do
+                    n <- n - 1
+                head.Substring(0, n).TrimEnd() + "…" + tail
+            else
+                match wrapText paint sub room 1 with
+                | line :: _ -> line
+                | [] -> sub
+        labelSubs[key] <- fitted
+        fitted
+
+/// The same line on two lines: "maker · year" breaks with the dot before the year, not behind the
+/// name; a maker too long for both lines is cut on the second one, where the year stays
+let private wrapSub (paint: SKPaint) (sub: string) (room: float32) =
+    match wrapText paint (sub.Replace(" · ", " · ")) room 2 with
+    | [ first; second ] when second.EndsWith "…" && first.Length < sub.Length ->
+        [ first; fitSub paint (sub.Substring(first.Length).TrimStart()) room ]
+    | lines -> lines
+
+/// Museum label under a hung object: italic serif title, small sans line below it. `room` is the
+/// width the label may take, `titleLines` the lines its title may use and `below` the height down
+/// to the next frame: a lane wall narrows a label that would run into its neighbour and keeps a
+/// title on one line where the row below hangs close; elsewhere the room is unbounded and the
+/// title has two lines.
+let private drawLabel (canvas: SKCanvas) (rect: SKRect) (minHeight: float32) (room: float32) (titleLines: int) (below: float32) (title: string) (sub: string) (subColor: SKColor) (alpha: byte) =
     // Only when the object itself is large enough to read a label under (zoomed out, the
     // wall is a wall — labels would only pile up)
     if rect.Height > minHeight then
         let serifItalic = typefaceOf serifFamily SKFontStyle.Italic
-        let size = max 9f (min 15f (rect.Height / 8f))
+        let size = labelSize rect
         use titlePaint = new SKPaint(Color = paperColor.WithAlpha alpha, IsAntialias = true, TextSize = size,
                                      Typeface = serifItalic, TextAlign = SKTextAlign.Center)
         use subPaint = new SKPaint(Color = subColor.WithAlpha alpha, IsAntialias = true, TextSize = size * 0.78f,
                                    TextAlign = SKTextAlign.Center)
-        let maxWidth = max (rect.Width * 1.5f) (size * 9f)
+        let maxWidth = min room (labelTitleCap rect)
         let mutable y = rect.Bottom + size * 1.3f
-        for line in wrapText titlePaint title maxWidth 2 do
+        let titleDrawn = wrapLabel titlePaint title maxWidth titleLines
+        for line in titleDrawn do
             drawText canvas (line, rect.MidX, y, titlePaint)
             y <- y + size * 1.15f
-        if sub <> "" then drawText canvas (sub, rect.MidX, y, subPaint)
+        // the line under the title is drawn as it is while it fits its room; a long maker's name
+        // wraps once, so the year at its end stays. Where the frame below leaves no height for
+        // that second line, the name is cut instead
+        if sub <> "" then
+            if isNull subPaint.Typeface then subPaint.Typeface <- typefaceOf sansFamily SKFontStyle.Normal
+            if subPaint.MeasureText sub <= room then drawText canvas (sub, rect.MidX, y, subPaint)
+            elif size * (1.3f + 1.15f * float32 titleDrawn.Length + 0.78f * 1.25f + 0.3f) > below then
+                drawText canvas (fitSub subPaint sub room, rect.MidX, y, subPaint)
+            else
+                for line in wrapSub subPaint sub room do
+                    drawText canvas (line, rect.MidX, y, subPaint)
+                    y <- y + size * 0.78f * 1.25f
 
 /// Event: "1602  Oprichting van de VOC…" — the year in gold, two lines, left-aligned at the axis.
 let private drawEventLabel (canvas: SKCanvas) (rect: SKRect) (item: CollectionKit.Core.CollectionItem) (alpha: byte) =
@@ -1145,14 +1308,16 @@ let private drawSleeve (canvas: SKCanvas) (rect: SKRect) (item: CollectionKit.Co
             y <- y + textPaint.TextSize * 1.2f
 
 /// A period: a faint band from its label strip down to the axis, its name letterspaced.
-let private drawPeriodBand (canvas: SKCanvas) (rect: SKRect) (axisY: float32) (item: CollectionKit.Core.CollectionItem) (alpha: byte) =
+/// A period: its tinted lane from the band down to the axis. `named` = its name in the band itself;
+/// a lane wall with the chip band shows the name there instead (pinned, see renderCloud).
+let private drawPeriodBand (canvas: SKCanvas) (rect: SKRect) (axisY: float32) (item: CollectionKit.Core.CollectionItem) (alpha: byte) (named: bool) =
     let band = SKRect(rect.Left, rect.Top, rect.Right, max rect.Bottom axisY)
     let tint = if stableHash item.Id % 2 = 0 then periodTintWarmColor else periodTintCoolColor
     use fill = new SKPaint(Color = tint.WithAlpha(byte (float alpha * 0.16)))
     canvas.DrawRect(band, fill)
     use edge = new SKPaint(Color = goldColor.WithAlpha(byte (float alpha * 0.14)), StrokeWidth = 1f)
     canvas.DrawLine(band.Left, band.Top, band.Left, band.Bottom, edge)
-    if rect.Height > 9f then
+    if named && rect.Height > 9f then
         use label = new SKPaint(Color = paperDimColor.WithAlpha(byte (float alpha * 0.75)), IsAntialias = true,
                                 TextSize = max 8f (min 14f (rect.Height * 0.62f)))
         drawText canvas (String.Join(" ", item.Title.ToUpperInvariant().ToCharArray()), rect.Left + 12f, rect.Top + rect.Height * 0.78f, label)
@@ -1189,30 +1354,6 @@ let private drawLifeline (canvas: SKCanvas) (x: float32) (y: float32) (item: Col
         drawText canvas ($"; {pronoun} werd {died - born}", tx2 + boldPaint.MeasureText(circa + string age), y + 4f, textPaint)
     | _ -> ()
 
-/// Thread chips: the entity threads of a lane wall (field "draden", comma separated), most
-/// frequent first. Memoised per bundle — the wall never changes underneath a running viewer.
-let private threadCache = Collections.Generic.Dictionary<CollectionKit.Core.CollectionBundle, (string * int) list>(HashIdentity.Reference)
-
-let private threadsOf (scene: Scene) =
-    match threadCache.TryGetValue scene.Bundle with
-    | true, cached -> cached
-    | _ ->
-        let all =
-            scene.Bundle.Items
-            |> Seq.collect (fun item -> (fieldOr item "draden" "").Split(", ", StringSplitOptions.RemoveEmptyEntries))
-            |> Seq.countBy id
-            |> List.ofSeq
-        let counts =
-            if not scene.ThreadChips.IsEmpty then
-                // The profile's order (the same row the HTML preview shows), threads that exist
-                scene.ThreadChips |> List.choose (fun name -> all |> List.tryFind (fun (n, _) -> String.Equals(n, name, StringComparison.OrdinalIgnoreCase)))
-            else
-                all
-                |> List.filter (fun (_, n) -> n >= 3)
-                |> List.sortByDescending snd
-                |> List.truncate 10
-        threadCache[scene.Bundle] <- counts
-        counts
 
 /// A panel's close control: a ring with a cross, registered as ChromeBack. Draw it LAST so it
 /// sits above the panel's content (and, with the reversed hit test, above the panel surface).
@@ -1412,7 +1553,7 @@ let private hiddenFields =
     Collections.Generic.HashSet<string>(
         [ "beeld"; "w"; "h"; "x_jaar"; "x_van"; "laag"; "draad_ids"; "van"; "tot"; "jaar"
           "geboren"; "gestorven"; "geboren_circa"; "zij"; "kijkt_naar"; "publicatiejaar"; "tag"; "bronbestand"
-          "portal"; "portal_label"; "knip"; "pagina"; "rechten"; "belang" ])
+          "portal"; "portal_label"; "knip"; "pagina"; "rechten"; "belang"; "zones" ])
 
 let private drawStory (canvas: SKCanvas) (item: CollectionKit.Core.CollectionItem) (panel: SKRect)
                       (chromeAlpha: float32) (drawBackdrop: bool) (anchorTop: bool) =
@@ -1482,18 +1623,18 @@ let private renderFullscreen (model: Model) (scene: Scene) (item: int) (withChro
 
     // The work itself: uniform fit, centred — nothing else competes with it
     if isCard info.Kind then
-        // a news item with its printed page: the page faded behind, the article sharp in front —
-        // only when the article is free of rights; a protected one keeps its card, with the small
-        // page thumbnail the KB allows beside it
-        let page =
-            if info.Kind = "news" && info.MediaFile <> "" then
-                match Scene.fullImageFor scene item with
-                | Some full -> Some full
-                | None -> scene.Thumbs[item]
-            else None
-        match page with
-        | Some bitmap when freeOfRights info -> drawPage canvas bitmap (clipOf info) (SKRect(0f, 0f, w, h)) 150uy |> ignore
-        | _ ->
+        // a news item with its printed page (overleg KB 12-11-2026): the page as an unreadable
+        // background with the card over it; an article free of rights readable in its own zones
+        // instead of the card. Without the background: the card with the page thumbnail beside it.
+        let backdrop = if info.Kind = "news" && pageBackdrop >= 0.5 then Scene.backdropFor scene item else None
+        let readable =
+            match backdrop with
+            | Some bd -> snd (drawNewsPage canvas scene item bd (SKRect(0f, 0f, (if withChrome then w - 416f else w), h)))
+            | None -> false
+        let page = if info.Kind = "news" && backdrop.IsNone then scene.Thumbs[item] else None
+        match readable with
+        | true -> ()
+        | false ->
             // with the story column on the right, the card centres in what is left of the screen
             let w = if withChrome then w - 416f else w
             let cardW = w * 0.62f
@@ -1834,6 +1975,39 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
             | true, x -> Some x
             | _ -> None
         | _ -> None
+    // A lane wall with thread chips has a band along the top: the chips, and the name of the period
+    // over the view (drawn with the chips, below)
+    let chipBand = hasLanes && focus.IsNone && not model.ShowHelp && not (threadsOf scene).IsEmpty
+    // The label under a hung object, by kind: the height from which it shows, the title, the line
+    // under it and that line's colour. The heights follow the opening camera: a lane wall that
+    // stepped back for the chip band still labels the works its hanging was designed to label
+    let labelScale =
+        match scene.OpeningZoom with
+        | Some designed when hasLanes && designed > 0f -> min 1f (model.HomeCamera.Zoom / designed)
+        | _ -> 1f
+    let labelOf (item: CollectionKit.Core.CollectionItem) =
+        let year = if item.Date.HasValue then string item.Date.Value.Year else ""
+        match item.Kind with
+        | "article" ->
+            let sub = fieldOr item "publicatiejaar" year + "  kijkt naar ± " + fieldOr item "kijkt_naar" "" + (if item.Url <> "" then "  ↗" else "")
+            Some(struct (60f * labelScale, "", sub, nuColor))
+        | "music" -> Some(struct (50f * labelScale, "", year + "  de lp, de single", nuColor))
+        // on a lane wall a smaller work is labelled too (80): it hangs between labelled works, and the label
+        // plan below gives every label only the room it has. Elsewhere a work is labelled from 110 up.
+        | "artwork" -> Some(struct ((if hasLanes then 80f else 110f) * labelScale, item.Title, item.Creator + (if year <> "" then " · " + year else ""), paperDimColor))
+        | "book" -> Some(struct (44f * labelScale, item.Title, year, toenColor))
+        | "print" -> Some(struct (48f * labelScale, item.Title, year + "  " + fieldOr item "soort" "", toenColor))
+        | _ -> None
+    // Lane walls: what each label may take — its width, the lines of its title and the height down
+    // to the frame below (filled just before the base pass, when it is known what is drawn);
+    // elsewhere a label is free
+    let labelPlan = Collections.Generic.Dictionary<int, struct (float32 * int * float32)>()
+    let drawLabelOf (i: int) (rect: SKRect) (alpha: byte) =
+        match labelOf items[i] with
+        | Some(struct (minHeight, title, sub, subColor)) ->
+            let struct (room, titleLines, below) = match labelPlan.TryGetValue i with | true, plan -> plan | _ -> struct (Single.PositiveInfinity, 2, Single.PositiveInfinity)
+            drawLabel canvas rect minHeight room titleLines below title sub subColor alpha
+        | None -> ()
 
     // Paints are reused across all items (mutating properties per item) instead of allocated
     // per item — with hundreds of covers per frame the per-item `new SKPaint()` churn was
@@ -1865,16 +2039,14 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
             let year = if item.Date.HasValue then string item.Date.Value.Year else ""
             match item.Kind with
             | "news" | "movement" -> drawCard canvas rect item alpha false
-            | "period" -> drawPeriodBand canvas rect axisY item alpha
+            | "period" -> drawPeriodBand canvas rect axisY item alpha (not chipBand)
             | "event" -> drawEventLabel canvas rect item alpha
             | "article" ->
                 drawArticleCard canvas rect item alpha
-                let looksAt = fieldOr item "kijkt_naar" ""
-                let published = fieldOr item "publicatiejaar" year
-                drawLabel canvas rect 60f "" (published + "  kijkt naar \u00b1 " + looksAt + (if item.Url <> "" then "  \u2197" else "")) nuColor alpha
+                drawLabelOf i rect alpha
             | "music" ->
                 drawSleeve canvas rect item alpha
-                drawLabel canvas rect 50f "" (year + "  de lp, de single") nuColor alpha
+                drawLabelOf i rect alpha
             | _ ->
                 // Sharper renditions stream in as the item grows on screen (media, then hi-res)
                 match Scene.sharpImageFor scene i rect.Height with
@@ -1897,11 +2069,7 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
                     else
                         placeholderPaint.Color <- placeholderColor.WithAlpha(alpha / 2uy)
                         canvas.DrawRect(rect, placeholderPaint)
-                match item.Kind with
-                | "artwork" -> drawLabel canvas rect 110f item.Title (item.Creator + (if year <> "" then " \u00b7 " + year else "")) paperDimColor alpha
-                | "book" -> drawLabel canvas rect 44f item.Title year toenColor alpha
-                | "print" -> drawLabel canvas rect 48f item.Title (year + "  " + fieldOr item "soort" "") toenColor alpha
-                | _ -> ()
+                drawLabelOf i rect alpha
 
             if lensT > 0.02f && depthLift > 0.0 then
                 use lift = new SKPaint(Color = SKColors.White.WithAlpha(byte (255f * float32 depthLift * lensT)), BlendMode = SKBlendMode.Plus)
@@ -2087,6 +2255,90 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
     // Base pass: everything in place… (only this pass counts — the spotlight pass redraws).
     // On a lane wall a thread/search dims the rest instead of hiding it: the wall stays whole
     let dimOthers = hasLanes && not model.SearchResults.IsEmpty
+    // What each label may take on a lane wall. Its title keeps two lines only where the row below
+    // leaves the height for them. A label keeps its own width unless it would run into its
+    // neighbour in the row (the rows of a baked hanging share their y): two labels that would
+    // touch share the gap between their frames, the one that needs less leaving the rest to the
+    // other, and a label beside a taller frame stops short of it.
+    if hasLanes then
+        let pad = 16f
+        // every hung object in view: its frame, and the width of its label when it has one
+        let hung =
+            [| for i in 0 .. items.Count - 1 do
+                 let kind = items[i].Kind
+                 if kind <> "period" && kind <> "event" && (shown i || dimOthers) then
+                     let rect = itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depthScale i
+                     if rect.Right > -600f && rect.Left < float32 width + 600f then
+                         let natural =
+                             match labelOf items[i] with
+                             | Some(struct (minHeight, title, sub, _)) when rect.Height > minHeight -> labelNaturalWidth rect title sub
+                             | _ -> 0f
+                         yield struct (i, rect, natural, (match labelOf items[i] with Some(struct (_, _, sub, _)) -> sub <> "" | None -> false)) |]
+        // the lines of each title: two where the nearest frame below the label, in any row, leaves the height
+        let lines = Collections.Generic.Dictionary<int, int>()
+        for struct (i, r, w, hasSub) in hung do
+            if w > 0f then
+                let reach = w / 2f
+                let mutable below = Single.PositiveInfinity
+                for struct (j, other, _, _) in hung do
+                    if j <> i && other.Top >= r.Bottom - 1f && other.Left < r.MidX + reach && other.Right > r.MidX - reach then
+                        below <- min below (other.Top - r.Bottom)
+                lines[i] <- if labelHeight r 2 hasSub <= below then 2 else 1
+        // the width each label wants with those lines: a title held to one line runs up to its cap
+        let wanted (i: int) (r: SKRect) (w: float32) =
+            if w <= 0f || lines[i] = 2 then w
+            else
+                match labelOf items[i] with
+                | Some(struct (_, title, sub, _)) ->
+                    let struct (titleW, subW) = labelOneLine r title sub
+                    max (min titleW (labelTitleCap r)) subW
+                | None -> w
+        let rows =
+            hung
+            |> Array.map (fun struct (i, r, w, hasSub) -> struct (i, r, wanted i r w, hasSub))
+            |> Array.groupBy (fun struct (i, _, _, _) -> int (round (positions[i][1])))
+            |> Array.map (fun (_, row) -> row |> Array.sortBy (fun struct (_, r, _, _) -> r.MidX))
+        // a label is only narrowed for what shows: three pixels closer to its neighbour cut no title
+        let room = Collections.Generic.Dictionary<int, float32>()
+        let narrow (i: int) (want: float32) (width: float32) =
+            if width < want - 3f then room[i] <- (match room.TryGetValue i with | true, w -> min w width | _ -> width)
+        for row in rows do
+            for k in 0 .. row.Length - 2 do
+                let struct (a, ra, wa, subA) = row[k]
+                let struct (b, rb, wb, subB) = row[k + 1]
+                let aRight, bLeft = ra.MidX + wa / 2f, rb.MidX - wb / 2f
+                // label against label: where both would touch at the same height, each keeps what lies
+                // under its own frame and they share the gap between the frames; a label that does not
+                // need its half leaves the rest to the other
+                if wa > 0f && wb > 0f && aRight + pad > bLeft
+                   && ra.Bottom < rb.Bottom + labelHeight rb lines[b] subB && rb.Bottom < ra.Bottom + labelHeight ra lines[a] subA then
+                    let ownA, ownB = min (wa / 2f) (ra.Width / 2f), min (wb / 2f) (rb.Width / 2f)
+                    let gap = rb.MidX - ra.MidX - pad - ownA - ownB
+                    if gap <= 0f then
+                        narrow a wa (2f * ownA)
+                        narrow b wb (2f * ownB)
+                    else
+                        let moreA, moreB = wa / 2f - ownA, wb / 2f - ownB
+                        let extraA, extraB =
+                            if moreA <= gap / 2f then moreA, min moreB (gap - moreA)
+                            elif moreB <= gap / 2f then min moreA (gap - moreB), moreB
+                            else gap / 2f, gap / 2f
+                        narrow a wa (2f * (ownA + extraA))
+                        narrow b wb (2f * (ownB + extraB))
+                // label against frame: a label under the shorter of two works stops before the taller one
+                if wa > 0f && ra.Bottom < rb.Bottom && aRight + pad > rb.Left then narrow a wa (2f * (rb.Left - pad - ra.MidX))
+                if wb > 0f && rb.Bottom < ra.Bottom && bLeft - pad < ra.Right then narrow b wb (2f * (rb.MidX - ra.Right - pad))
+        for row in rows do
+            for struct (i, r, w, _) in row do
+                if w > 0f then
+                    let width = match room.TryGetValue i with | true, limit -> max r.Width limit | _ -> Single.PositiveInfinity
+                    // the height down to the next frame, now over the width the label ends up with
+                    let reach = (min w width) / 2f
+                    let mutable below = Single.PositiveInfinity
+                    for struct (j, other, _, _) in hung do
+                        if j <> i && other.Top >= r.Bottom - 1f && other.Left < r.MidX + reach && other.Right > r.MidX - reach then
+                            below <- min below (other.Top - r.Bottom)
+                    labelPlan[i] <- struct (width, lines[i], below)
     let tp = Diagnostics.Stopwatch.StartNew()
     // what the visitor's lens has grown lies on top of the rest, the biggest last, whatever its
     // kind - an album swelling in the lens is not covered by the news cards around it
@@ -2200,16 +2452,9 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
                 canvas.DrawBitmap(bitmap, rect, paint)
                 pictured <- true
             | None -> ()
-        elif items[i].Kind = "news" && items[i].MediaFile <> "" && freeOfRights items[i] then
-            // the printed article on its panel, the text over it like over a sleeve
-            match Scene.sharpImageFor scene i rect.Height with
-            | Some bitmap ->
-                drawPage canvas bitmap (clipOf items[i]) rect 0uy |> ignore
-                pictured <- true
-            | None -> ()
         let thumbW, thumbH = liftThumbSize scene i
         drawLifted canvas rect items[i] pictured height thumbW
-        // a protected article: the page thumbnail the KB allows, top-right in the column the text leaves free
+        // a newspaper article: the page thumbnail the KB allows, top-right in the column the text leaves free
         match scene.Thumbs[i] with
         | Some bitmap when thumbW > 0f ->
             let pad = max 8f (rect.Height / 16f)
@@ -2393,17 +2638,41 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
 
     // ── Thread chips (lane walls): a click puts the thread in the search box; the active
     //    chip clears it. Right-aligned under the search box. ──────────────────────────────
-    if hasLanes && focus.IsNone && not model.ShowHelp then
+    if chipBand then
         let threads = threadsOf scene
         if not threads.IsEmpty then
+            // the chips' own band: the wall's ground over the top edge, closed behind the chips and
+            // fading out just above where the opening camera hangs the top row (Scene.laneChromeTop),
+            // so a work that passes under the chips after a pan or zoom disappears behind the band
+            // instead of colliding with them
+            let chipPlan, chipRowCount = chipRows (threads |> List.map fst) (float32 width)
+            let bandBottom = laneChromeTopFor chipRowCount
+            use band = new SKPaint(Shader = SKShader.CreateLinearGradient(SKPoint(0f, 0f), SKPoint(0f, bandBottom),
+                                                                         [| backgroundColor; backgroundColor; backgroundColor.WithAlpha 0uy |],
+                                                                         [| 0f; 0.84f; 1f |], SKShaderTileMode.Clamp))
+            canvas.DrawRect(SKRect(0f, 0f, float32 width, bandBottom), band)
+            // the name of the period over the view, pinned in the band above the chips: it stays at
+            // the left while the wall pans under it and gives way where the next period begins
+            use periodPaint = new SKPaint(Color = paperDimColor.WithAlpha 200uy, IsAntialias = true, TextSize = 12f)
+            for i in 0 .. items.Count - 1 do
+                if items[i].Kind = "period" then
+                    let rect = itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depthScale i
+                    if rect.Right > 0f && rect.Left < float32 width then
+                        let name = String.Join(" ", items[i].Title.ToUpperInvariant().ToCharArray())
+                        let nameWidth = periodPaint.MeasureText name
+                        let x = min (max 12f (rect.Left + 12f)) (rect.Right - nameWidth - 12f)
+                        if x + nameWidth > 0f then drawText canvas (name, x, 40f, periodPaint)
             use chipText = new SKPaint(TextSize = 11f, IsAntialias = true)
             use chipFill = new SKPaint(IsAntialias = true)
             use chipEdge = new SKPaint(Color = hairlineColor, IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1f)
-            let mutable cx = float32 width - 12f
-            for (name, _) in List.rev threads do
+            // right-aligned, row by row (Scene.chipRows): a row that does not fit the width breaks off
+            let rowWidth = Array.zeroCreate<float32> chipRowCount
+            for (row, cw) in chipPlan do rowWidth[row] <- rowWidth[row] + cw + (if rowWidth[row] > 0f then 6f else 0f)
+            let cursor = rowWidth |> Array.map (fun w -> float32 width - 12f - w)
+            for ((name, _), (row, cw)) in List.zip threads chipPlan do
                 let label = name.ToUpperInvariant()
-                let cw = chipText.MeasureText label + 22f
-                let rect = SKRect(cx - cw, 50f, cx, 72f)
+                let top = 50f + 28f * float32 row
+                let rect = SKRect(cursor[row], top, cursor[row] + cw, top + 22f)
                 let active = String.Equals(model.SearchQuery, name, StringComparison.OrdinalIgnoreCase)
                 chipFill.Color <- if active then goldColor else chipFillColor
                 canvas.DrawRoundRect(rect, 11f, 11f, chipFill)
@@ -2411,7 +2680,7 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
                 chipText.Color <- if active then inkOnGoldColor else paperDimColor
                 drawText canvas (label, rect.Left + 11f, rect.Top + 15f, chipText)
                 facetRects.Add((if active then "" else name), rect)
-                cx <- rect.Left - 6f
+                cursor[row] <- rect.Right + 6f
 
     drawLogoBadge canvas width height
 

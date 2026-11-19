@@ -577,6 +577,67 @@ let positionsFor (scene: Scene) (layoutName: string) (stage: Stage) : float32[][
             | Some model -> model.Targets
             | None -> positions scene layoutName
 
+/// A lane wall (Tijdbeeld) keeps a band at the top for the thread chips, under the search box, and a
+/// line at the bottom for the status text — in logical pixels. The opening camera hangs the wall
+/// between them; the renderer fades what passes under the band when the visitor pans or zooms.
+let laneChromeTop = 88f
+let laneChromeBottom = 26f
+
+/// Thread chips: the entity threads of a lane wall (field "draden", comma separated), most
+/// frequent first. Memoised per bundle — the wall never changes underneath a running viewer.
+let private threadCache = Collections.Generic.Dictionary<CollectionKit.Core.CollectionBundle, (string * int) list>(HashIdentity.Reference)
+
+let threadsOf (scene: Scene) =
+    match threadCache.TryGetValue scene.Bundle with
+    | true, cached -> cached
+    | _ ->
+        let all =
+            scene.Bundle.Items
+            |> Seq.collect (fun item ->
+                match item.Fields.TryGetValue "draden" with
+                | true, threads -> threads.Split(", ", StringSplitOptions.RemoveEmptyEntries)
+                | _ -> [||])
+            |> Seq.countBy id
+            |> List.ofSeq
+        let counts =
+            if not scene.ThreadChips.IsEmpty then
+                // The profile's order (the same row the HTML preview shows), threads that exist
+                scene.ThreadChips |> List.choose (fun name -> all |> List.tryFind (fun (n, _) -> String.Equals(n, name, StringComparison.OrdinalIgnoreCase)))
+            else
+                all
+                |> List.filter (fun (_, n) -> n >= 3)
+                |> List.sortByDescending snd
+                |> List.truncate 10
+        threadCache[scene.Bundle] <- counts
+        counts
+
+/// The chips hang right-aligned in rows, 22 px high and 28 px from row to row; a chip that no longer fits
+/// the width starts the next row. Per chip its row and its width, and the number of rows. The renderer
+/// draws by this and the opening camera hangs the wall under it, so the two always agree.
+let private chipFaces = Collections.Generic.Dictionary<string, SKTypeface>() // looked up once per family; never disposed
+let chipRows (names: string list) (viewportW: float32) =
+    // measured in the face the chips are drawn in (the theme's sans), or a long name runs out of its chip
+    let family = CollectionKit.Explorer.Theme.sansFamily
+    let face =
+        match chipFaces.TryGetValue family with
+        | true, known -> known
+        | _ ->
+            let found = SKTypeface.FromFamilyName(family, SKFontStyle.Normal)
+            chipFaces[family] <- found
+            found
+    use paint = new SKPaint(TextSize = 11f, Typeface = face)
+    let room = viewportW - 24f
+    let placed, _, lastRow =
+        names
+        |> List.fold (fun (acc, used, row) (name: string) ->
+            let w = paint.MeasureText(name.ToUpperInvariant()) + 22f
+            if used > 0f && used + 6f + w > room then (row + 1, w) :: acc, w, row + 1
+            else (row, w) :: acc, (if used > 0f then used + 6f + w else w), row) ([], 0f, 0)
+    List.rev placed, lastRow + 1
+
+/// The height of the band for that many rows of chips.
+let laneChromeTopFor (rows: int) = laneChromeTop + 28f * float32 (max 0 (rows - 1))
+
 /// Camera for a cloud stage. The curated opening view starts immersed — zoomed past the fit,
 /// inside the wealth of the collection instead of looking at it from a distance. A network view
 /// fits the neighbourhood with the tapped work in the middle.
@@ -646,11 +707,64 @@ let cameraFor (scene: Scene) (layoutName: string) (viewportW: float32) (viewport
                     let cy = (yMin + yMax) / 2f // the wall's own middle, top band to bottom lane
                     { Zoom = zoomH; OffsetX = viewportW / 2f - cx * zoomH; OffsetY = viewportH / 2f - cy * zoomH }
                 else cam
-        opening |> atOpeningZoom |> raiseToHeight
+        // A lane wall opens clear of the chip band: when its top row would hang under the band,
+        // the wall steps back (at most a quarter, so the hanging stays readable: that covers a
+        // 1080-high screen and the 1600x1000 window) and sits between the band and the bottom
+        // line. When that is not enough (a small window) the camera stays as it is; the band
+        // fades what passes under it.
+        let clearChrome (cam: Camera) =
+            let items = scene.Bundle.Items
+            if items.Count = 0 || pos.Length <> items.Count || not (items[0].Fields.ContainsKey "laag") then cam
+            else
+                let mutable top = Single.MaxValue
+                let mutable bottom = Single.MinValue
+                for i in 0 .. items.Count - 1 do
+                    let _, ownH = scene.Sizes[i]
+                    if ownH > 0f && items[i].Kind <> "period" then
+                        top <- min top (pos[i][1] - ownH / 2f)
+                        bottom <- max bottom (pos[i][1] + ownH / 2f)
+                let labelPx = 24f // the line of text under the lowest lane
+                // the band is higher when the chips need a second row at this width
+                let chromeTop = laneChromeTopFor (snd (chipRows (threadsOf scene |> List.map fst) viewportW))
+                let room = viewportH - chromeTop - laneChromeBottom - labelPx
+                if top >= bottom || cam.Zoom * top + cam.OffsetY >= chromeTop then cam
+                else
+                    let zoom = min cam.Zoom (room / (bottom - top))
+                    if zoom < cam.Zoom * 0.75f then cam
+                    else
+                        let cx, _ = Camera.screenToWorld cam (viewportW / 2f, viewportH / 2f)
+                        let slack = max 0f (room - zoom * (bottom - top)) // a wall smaller than the room hangs in its middle
+                        { Zoom = zoom; OffsetX = viewportW / 2f - cx * zoom; OffsetY = chromeTop + slack / 2f - zoom * top }
+        opening |> atOpeningZoom |> raiseToHeight |> clearChrome
 
 /// Where full-resolution downloads live, alongside the bundle's (typically 400px) media cache.
 let private hiResPathFor (scene: Scene) (item: int) =
     Path.Combine(scene.Bundle.Directory, "media-hires", scene.Bundle.Items[item].MediaFile)
+
+/// The printed page behind a newspaper article as the bundle carries it for the background
+/// (media-backdrop/, about 400 px wide: below the resolution at which running text can be read).
+/// Decoded once per file and kept, a few at a time.
+let private backdrops = System.Collections.Concurrent.ConcurrentDictionary<string, SKBitmap>()
+let backdropFor (scene: Scene) (item: int) : SKBitmap option =
+    let file = scene.Bundle.Items[item].MediaFile
+    if file = "" then None
+    else
+        let path = Path.Combine(scene.Bundle.Directory, "media-backdrop", file)
+        match backdrops.TryGetValue path with
+        | true, bitmap -> Some bitmap
+        | _ when File.Exists path ->
+            let decoded = SKBitmap.Decode path
+            if isNull decoded then None
+            else
+                if backdrops.Count >= 8 then
+                    for entry in backdrops do entry.Value.Dispose()
+                    backdrops.Clear()
+                backdrops[path] <- decoded
+                Some decoded
+        | _ -> None
+
+/// true once the item's media-hires rendition (for a newspaper article: its zones only) is loaded
+let hasHiRes (scene: Scene) (item: int) = scene.HiRes.ContainsKey item
 
 /// Decodes the best rendition on disk: the hi-res download when cached, else the bundle's
 /// media file. Runs on whichever thread asks — insertion into the caches is the caller's job.

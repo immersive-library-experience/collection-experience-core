@@ -1,6 +1,6 @@
 # Contents of this snapshot
 
-Published 2026-11-10 from the private development repository (CollectionKit, commit `3f02a868ab`), as a snapshot
+Published 2026-11-19 from the private development repository (CollectionKit, commit `4ccba17370`), as a snapshot
 without its history. Work in progress lands on `next`; `main` follows at the milestones.
 
 - `docs/bundle-format.md`
@@ -18,6 +18,7 @@ without its history. Work in progress lands on `next`; `main` follows at the mil
 - `src/CollectionKit.Processing.Tests` (2 files)
 - `src/CollectionKit.Rendering` (9 files)
 - `tools/kiosk` (3 files)
+- `tools/monitor` (4 files)
 - `vendor/UMAP` (17 files)
 
 ## Build
@@ -28,6 +29,8 @@ dotnet test collection-experience-core.slnx -c Release
 ```
 
 The sensor service is Python 3.11 (`sensors/sensor-service`, `requirements.txt`, tests with `python -m pytest`).
+The monitor uploader needs only the Python 3 standard library (`tools/monitor`, tests with
+`python -m unittest tools/monitor/test_uploader.py`).
 
 ## What is not here
 

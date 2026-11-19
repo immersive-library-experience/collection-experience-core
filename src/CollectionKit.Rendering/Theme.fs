@@ -81,6 +81,17 @@ let mutable overlayByKind = 0.0
 /// Delpher pages (fullscreen and as news thumbnails) in duotone: the ink in pageDuotoneDark, the
 /// paper in pageDuotoneLight. 0 = the scan as it is, 1 = full duotone, in between a mix.
 let mutable pageDuotone = 0.0
+/// The printed page as the unreadable background of a newspaper article in the fullscreen story
+/// (overleg KB 12-11-2026: the running text may not be readable; the paper's name, the date and
+/// big headlines may be). 1 = on; 0 = the card with the page thumbnail only.
+let mutable pageBackdrop = 0.0
+/// its blur, in device pixels at the size it is shown (a Gaussian sigma)
+let mutable pageBackdropBlur = 8.0
+/// its darkening: 0 = the page as it is, 1 = black
+let mutable pageBackdropDim = 0.55
+/// the tallest it is ever shown, in device pixels (2160 = the full height of one 43-inch 4K screen):
+/// readability depends on the size on the glass, so the cap belongs to the validated setting
+let mutable pageBackdropMax = 2160.0
 /// 1 = the poster voice: the invitation and the side panel title bold in the sans (Fonos);
 /// 0 = the timeline voice (serif italic invitation, the panel title as it was)
 let mutable displaySans = 0.0
@@ -405,6 +416,10 @@ let private numberFields : (string * float * float * (unit -> float) * (float ->
       "overlayReach", 0.02, 1.0, (fun () -> overlayReach), (fun v -> overlayReach <- v)
       "overlayByKind", 0.0, 1.0, (fun () -> overlayByKind), (fun v -> overlayByKind <- v)
       "pageDuotone", 0.0, 1.0, (fun () -> pageDuotone), (fun v -> pageDuotone <- v)
+      "pageBackdrop", 0.0, 1.0, (fun () -> pageBackdrop), (fun v -> pageBackdrop <- v)
+      "pageBackdropBlur", 0.0, 60.0, (fun () -> pageBackdropBlur), (fun v -> pageBackdropBlur <- v)
+      "pageBackdropDim", 0.0, 1.0, (fun () -> pageBackdropDim), (fun v -> pageBackdropDim <- v)
+      "pageBackdropMax", 400.0, 4320.0, (fun () -> pageBackdropMax), (fun v -> pageBackdropMax <- v)
       "displaySans", 0.0, 1.0, (fun () -> displaySans), (fun v -> displaySans <- v)
       "logoCorner", 0.0, 1.0, (fun () -> logoCorner), (fun v -> logoCorner <- v)
       "logoHeight", 0.01, 0.3, (fun () -> logoHeight), (fun v -> logoHeight <- v)

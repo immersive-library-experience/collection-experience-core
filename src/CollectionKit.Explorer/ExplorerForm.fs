@@ -363,6 +363,7 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
     do Rendering.Lift.minimalChrome <- (selectMethod = "lift" || selectMethod = "lift-lidar")
     // the KB's 200 x 200 device pixels for a protected article's page thumbnail, in logical pixels
     do Rendering.Rights.thumbMax <- 200f / uiScale
+    do Rendering.Rights.deviceScale <- uiScale
 
     /// The primary gesture at a screen point — one path for mouse taps, touch and sensor selects.
     let tapAt (point: float32 * float32) =
@@ -1189,6 +1190,9 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
         elif not windowed then
             this.FormBorderStyle <- FormBorderStyle.None
             this.WindowState <- FormWindowState.Maximized
+        elif Array.contains "--maximized" (Environment.GetCommandLineArgs()) then
+            // a window with its title bar (move it, close it), but filling the screen from the start
+            this.WindowState <- FormWindowState.Maximized
 
         this.Controls.Add skControl
         this.Controls.Add searchBox
@@ -1345,6 +1349,18 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
         model <- { model with Camera = homeCameraFor model.LayoutName
                               HomeCamera = homeCameraFor model.LayoutName
                               Swarm = swarm }
+        // The opening view belongs to the window's size. A window that opens maximized only has
+        // that size once it is shown (until then the form reports its 1600x1000), and a window
+        // can be resized: the home camera is taken anew, and the view follows it as long as
+        // nobody has moved it.
+        this.Resize.Add(fun _ ->
+            if this.WindowState <> FormWindowState.Minimized && this.ClientSize.Width > 0 && this.ClientSize.Height > 0 then
+                let home = homeCameraFor model.LayoutName
+                if home <> model.HomeCamera then
+                    let untouched = model.Camera = model.HomeCamera
+                    model <- { model with HomeCamera = home
+                                          Camera = (if untouched then home else model.Camera) }
+                    skControl.Invalidate())
 
         // ── Opening on a stage (--select / --immersed / --network) ─────────────
         // A styling session restarts this wall over and over (F# has no hot reload, so dotnet

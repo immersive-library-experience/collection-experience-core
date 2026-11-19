@@ -72,6 +72,10 @@ let infos : Info list =
       t f "overlayByKind" "Familie op soort" "Uit: elk item kiest roze of blauw op zijn id, gemengd over de wand. Aan: hoezen blauw, tekstkaarten roze." (ex "home" 0.0 1.0)
       n f "cardBlock" "Kleurblokken" "Tijdvakken en koppen als massieve blokken in de familiekleur met zwarte tekst, zoals de Fonos-posters; in het zijpaneel maker en jaar als chip. 0 = uit." (ex "zoom" 0.0 0.92)
       n f "pageDuotone" "Duotone op de pagina's" "De Delpher-pagina's als inkt op papier in de huiskleuren (pageDuotoneDark / pageDuotoneLight): 0 = de grijze scan, 1 = volledig." None
+      t f "pageBackdrop" "Krantenpagina als achtergrond" "In het verhaal van een krantenartikel de gedrukte pagina onleesbaar op de achtergrond (de KB staat dat toe als de lopende tekst niet te lezen is; krantentitel, datum en grote koppen mogen). Uit = alleen de kaart met het paginaatje." None
+      n f "pageBackdropBlur" "Vervaging van de pagina" "Gaussische vervaging in beeldpunten op het scherm, bij de grootte waarop de pagina staat. Hoger = minder leesbaar." None
+      n f "pageBackdropDim" "Donkerte van de pagina" "0 = de pagina zoals hij is, 1 = zwart. De kop en de tekst van de kaart staan erop." None
+      n f "pageBackdropMax" "Maximale hoogte van de pagina" "In beeldpunten op het scherm (2160 = de hele hoogte van een 43-inch 4K-scherm). Leesbaarheid hangt af van de grootte op het glas: deze grens hoort bij de vervaging die de KB heeft goedgekeurd." None
       t f "displaySans" "Posterstem" "Aan: de uitnodiging en de titel in het zijpaneel vet in de grotesk. Uit: de tijdlijnstem, cursief in de serif." (ex "panel" 0.0 1.0)
       // ── echo ──
       t e "echo" "Echo aan" "De selectie-echo bij het openen van een werk." (ex "echo" 0.0 1.0)
