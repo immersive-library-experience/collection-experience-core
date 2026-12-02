@@ -256,6 +256,43 @@ let mutable streamFocusLift = 1.0
 /// 1 = every 18-30 s a card or cover fills the screen for nine seconds; 0 = only the slow drift
 let mutable attractShowcase = 1.0
 
+// ── The tour: nobody in front of the wall (Tour.fs, docs/beeldengeluid-rondleiding.md) ─────────
+// Only with the tour switched on (profile renderer "tour": "true", or --tour)
+/// how close the tour comes to a stream, times the opening zoom
+let mutable tourZoom = 2.0
+/// how fast the tour glides along a stream: screen widths per second
+let mutable tourSpeed = 0.025
+/// how many covers of the stream are large at once
+let mutable tourFeatured = 3.0
+/// how large they get, times their own size
+let mutable tourGrow = 3.0
+/// how long one cover stays large, seconds (growing and shrinking included)
+let mutable tourFeatureSeconds = 9.0
+/// the stream's other covers during the tour: 0 = not shown, 1 = as usual
+let mutable tourRunAlpha = 0.3
+/// the light of the other streams during the tour (1 = as usual)
+let mutable tourStreamDim = 0.25
+/// the extra light on the stream the tour is in
+let mutable tourStreamLift = 1.0
+/// 1 = the stream's name and years large on the wall during the tour; 0 = not
+let mutable tourTitle = 1.0
+/// how far the wall comes back the moment someone is detected at the edge of the radar's zone (0..1)
+let mutable tourDetect = 0.2
+/// someone detected, further away than the joystick zone, walks sideways: 1 = the time walks with
+/// them (what is in front of them stays in front of them), 0 = the wall stands still, below 0 =
+/// they walk through time the way the joystick does closer by (-1.5 = as fast)
+let mutable tourWalk = 1.0
+/// what the visitor saw keeps this size when the wall fills in around it
+let mutable tourKeepGrow = 1.4
+/// the thin edge around what the visitor saw (0 = none)
+let mutable tourKeepEdge = 0.6
+/// seconds what they saw stays marked after they left
+let mutable tourKeepSeconds = 20.0
+/// seconds without a touch (and nobody detected) before the tour starts
+let mutable tourAfter = 30.0
+/// seconds the tour lingers at the end of a stream before it moves on
+let mutable tourRest = 2.5
+
 // ── Newspaper cards (news items) ──────────────────────────────────────────────────────────────
 let mutable newsCardColor = SKColor(0uy, 0uy, 0uy)
 let mutable newsTextColor = SKColor(245uy, 240uy, 225uy)
@@ -493,7 +530,23 @@ let private numberFields : (string * float * float * (unit -> float) * (float ->
       "soundVolume", 0.0, 1.0, (fun () -> soundVolume), (fun v -> soundVolume <- v)
       "soundStyle", 0.0, 2.0, (fun () -> soundStyle), (fun v -> soundStyle <- v)
       "soundAuto", 0.0, 1.0, (fun () -> soundAuto), (fun v -> soundAuto <- v)
-      "streamFocusLift", 0.0, 4.0, (fun () -> streamFocusLift), (fun v -> streamFocusLift <- v) ]
+      "streamFocusLift", 0.0, 4.0, (fun () -> streamFocusLift), (fun v -> streamFocusLift <- v)
+      "tourZoom", 1.0, 6.0, (fun () -> tourZoom), (fun v -> tourZoom <- v)
+      "tourSpeed", 0.002, 0.3, (fun () -> tourSpeed), (fun v -> tourSpeed <- v)
+      "tourFeatured", 1.0, 8.0, (fun () -> tourFeatured), (fun v -> tourFeatured <- v)
+      "tourGrow", 1.0, 6.0, (fun () -> tourGrow), (fun v -> tourGrow <- v)
+      "tourFeatureSeconds", 3.0, 60.0, (fun () -> tourFeatureSeconds), (fun v -> tourFeatureSeconds <- v)
+      "tourRunAlpha", 0.0, 1.0, (fun () -> tourRunAlpha), (fun v -> tourRunAlpha <- v)
+      "tourStreamDim", 0.0, 1.0, (fun () -> tourStreamDim), (fun v -> tourStreamDim <- v)
+      "tourStreamLift", 0.0, 4.0, (fun () -> tourStreamLift), (fun v -> tourStreamLift <- v)
+      "tourTitle", 0.0, 1.0, (fun () -> tourTitle), (fun v -> tourTitle <- v)
+      "tourDetect", 0.05, 0.6, (fun () -> tourDetect), (fun v -> tourDetect <- v)
+      "tourWalk", -3.0, 3.0, (fun () -> tourWalk), (fun v -> tourWalk <- v)
+      "tourKeepGrow", 1.0, 3.0, (fun () -> tourKeepGrow), (fun v -> tourKeepGrow <- v)
+      "tourKeepEdge", 0.0, 1.0, (fun () -> tourKeepEdge), (fun v -> tourKeepEdge <- v)
+      "tourKeepSeconds", 0.0, 120.0, (fun () -> tourKeepSeconds), (fun v -> tourKeepSeconds <- v)
+      "tourAfter", 3.0, 600.0, (fun () -> tourAfter), (fun v -> tourAfter <- v)
+      "tourRest", 0.0, 20.0, (fun () -> tourRest), (fun v -> tourRest <- v) ]
 
 let private fontFields : (string * (unit -> string) * (string -> unit)) list =
     [ "serif", (fun () -> serifFamily), (fun f -> serifFamily <- f)

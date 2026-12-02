@@ -37,6 +37,7 @@ let groups : (string * string) list =
       "Lift (het getilde werk)", "Hoe het gekozen werk ter plekke groeit, hoe donker de waas eroverheen is en hoe snel het gaat."
       "Ontspanning", "De wand zet zich na elke zoom zelf recht: items duwen elkaar weg en veren terug naar hun gebakken plek. Alleen live te beoordelen."
       "Spotlight en attract", "Wat de wand uit zichzelf doet: het item dat naar voren komt, en de attract-stand na een minuut zonder aanraking."
+      "Rondleiding (niemand voor de wand)", "Alleen met de rondleiding aan (profile.json renderer \"tour\": \"true\", of --tour). Staat er niemand voor de wand, dan licht er één stroming op: de camera komt dichtbij, een paar hoezen zijn groot en wisselen elkaar af, en het beeld glijdt van het begin van de stroming naar het eind (of terug) en dan naar een andere. Komt er iemand, dan verdwijnt er niets meer en vult de wand zich naarmate die persoon dichterbij komt."
       "Logo", "Het FONOS-woordmerk in de hoek, live getekend uit zijn geometrie."
       "Aanwezigheid (radar)", "Hoe de wand antwoordt op wie ervoor staat: de lichtzuil, de lens, de gids en de besturing met het lichaam."
       "Pannen en flicks", "Hoe de wand een vinger of de lidar volgt. Alleen live te beoordelen."
@@ -51,6 +52,7 @@ let infos : Info list =
     let r = "Ontspanning"
     let a = "Spotlight en attract"
     let g = "Logo"
+    let tr = "Rondleiding (niemand voor de wand)"
     let p = "Aanwezigheid (radar)"
     let m = "Pannen en flicks"
     let o = "Geluid"
@@ -72,7 +74,7 @@ let infos : Info list =
       t f "overlayByKind" "Familie op soort" "Uit: elk item kiest roze of blauw op zijn id, gemengd over de wand. Aan: hoezen blauw, tekstkaarten roze." (ex "home" 0.0 1.0)
       n f "cardBlock" "Kleurblokken" "Tijdvakken en koppen als massieve blokken in de familiekleur met zwarte tekst, zoals de Fonos-posters; in het zijpaneel maker en jaar als chip. 0 = uit." (ex "zoom" 0.0 0.92)
       n f "pageDuotone" "Duotone op de pagina's" "De Delpher-pagina's als inkt op papier in de huiskleuren (pageDuotoneDark / pageDuotoneLight): 0 = de grijze scan, 1 = volledig." None
-      t f "pageBackdrop" "Krantenpagina als achtergrond" "In het verhaal van een krantenartikel de gedrukte pagina onleesbaar op de achtergrond (de KB staat dat toe als de lopende tekst niet te lezen is; krantentitel, datum en grote koppen mogen). Uit = alleen de kaart met het paginaatje." None
+      t f "pageBackdrop" "Krantenpagina als achtergrond" "In het verhaal van een krantenartikel de gedrukte pagina onleesbaar op de achtergrond (de KB staat dat toe als de lopende tekst niet te lezen is; krantentitel, datum en grote koppen mogen). Aan: de pagina op de achtergrond, met de kaart en het paginaatje erop. Uit: alleen de kaart met het paginaatje." None
       n f "pageBackdropBlur" "Vervaging van de pagina" "Gaussische vervaging in beeldpunten op het scherm, bij de grootte waarop de pagina staat. Hoger = minder leesbaar." None
       n f "pageBackdropDim" "Donkerte van de pagina" "0 = de pagina zoals hij is, 1 = zwart. De kop en de tekst van de kaart staan erop." None
       n f "pageBackdropMax" "Maximale hoogte van de pagina" "In beeldpunten op het scherm (2160 = de hele hoogte van een 43-inch 4K-scherm). Leesbaarheid hangt af van de grootte op het glas: deze grens hoort bij de vervaging die de KB heeft goedgekeurd." None
@@ -122,6 +124,23 @@ let infos : Info list =
       n a "attractLiftSeconds" "Attract-lift" "Showcase uit: een interessant item opent zichzelf ter plekke en sluit na zoveel seconden; 0 = niet." None
       i a "attractRings" "Logovormen in attract" "De logovormen groot achter de wand, afgesneden door de randen, ademend: het aantal levels; 0 = uit." (ex "attract" 0.0 3.0)
       n a "attractRingAlpha" "Dekking logovormen" "Hoe sterk die vormen zijn." (ex "attract" 0.15 0.6)
+      // ── rondleiding ──
+      n tr "tourZoom" "Hoe dichtbij" "Zo dichtbij komt de rondleiding bij een stroming, keer de openingszoom." None
+      n tr "tourSpeed" "Tempo" "Zo snel glijdt het beeld langs de stroming, in schermbreedtes per seconde." None
+      i tr "tourFeatured" "Groot tegelijk" "Zoveel hoezen van de stroming zijn tegelijk groot." None
+      n tr "tourGrow" "Hoe groot" "Zoveel keer hun eigen maat worden die hoezen." None
+      n tr "tourFeatureSeconds" "Hoe lang groot" "Zo lang blijft één hoes groot, groeien en krimpen meegerekend, in seconden." None
+      n tr "tourRunAlpha" "De rest van de stroming" "De andere hoezen van de stroming tijdens de rondleiding: 0 = weg, 1 = zoals altijd." None
+      n tr "tourStreamDim" "Andere stromingen" "Het licht van de andere stromingen tijdens de rondleiding (1 = zoals altijd)." None
+      n tr "tourStreamLift" "Licht op de stroming" "Zoveel extra licht krijgt de stroming waar de rondleiding is." None
+      t tr "tourTitle" "Naam groot" "De naam van de stroming en haar jaren groot op de wand, leesbaar van de overkant." None
+      n tr "tourDetect" "Bij het opmerken" "Zo ver komt de wand terug op het moment dat er iemand aan de rand van het radarvak verschijnt (0 = niets, 1 = alles)." None
+      n tr "tourWalk" "Meelopen" "Iemand verderop dan de joystickzone loopt langs de ruit: 1 = de tijd loopt met de bezoeker mee (wat voor iemand hangt, blijft voor die persoon), 0 = de wand staat stil, negatief = door de tijd lopen zoals de joystick dichterbij (-1,5 = even snel)." None
+      n tr "tourKeepGrow" "Wat gezien is" "Wat de bezoeker gezien heeft, houdt deze maat als de wand zich eromheen vult." None
+      n tr "tourKeepEdge" "Randje om wat gezien is" "Dekking van het dunne randje om wat de bezoeker gezien heeft; 0 = geen randje." None
+      n tr "tourKeepSeconds" "Zo lang onthouden" "Zo veel seconden na het weggaan blijft wat gezien is nog gemarkeerd." None
+      n tr "tourAfter" "Wachten" "Seconden zonder aanraking, en zonder iemand voor de radar, voordat de rondleiding begint." None
+      n tr "tourRest" "Rust aan het eind" "Seconden dat de rondleiding aan het eind van een stroming blijft staan voordat ze verder gaat." None
       // ── logo ──
       n g "logoCorner" "Badge" "Dekking van het woordmerk rechtsonder; 0 = geen badge." (ex "logo" 0.0 1.0)
       n g "logoHeight" "Hoogte" "Hoogte van de badge als deel van de schermhoogte (de breedte is vijf keer de hoogte)." (ex "logo" 0.025 0.06)

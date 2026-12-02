@@ -108,7 +108,7 @@ module ArticleBrowser =
     let show (owner: Form) (url: string) (onClosed: unit -> unit) =
         close ()
         let f = new Form(FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
-                         Bounds = owner.Bounds, TopMost = true, ShowInTaskbar = false, BackColor = Color.Black,
+                         Bounds = owner.Bounds, TopMost = owner.TopMost, ShowInTaskbar = false, BackColor = Color.Black,
                          Text = "Delpher")
         let bar = new Panel(Dock = DockStyle.Top, Height = 84, BackColor = Color.FromArgb(18, 18, 26))
         let back = new Button(Text = "✕   Terug naar de tijdlijn", Dock = DockStyle.Right, Width = 420,

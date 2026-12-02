@@ -18,7 +18,9 @@
     <Compile Include="Knobs.fs" />
     <Compile Include="Density.fs" />
     <Compile Include="Streams.fs" />
+    <Compile Include="TimeAxis.fs" />
     <Compile Include="Scene.fs" />
+    <Compile Include="Tour.fs" />
     <Compile Include="Rendering.fs" />
     <Compile Include="Relax.fs" />
   </ItemGroup>

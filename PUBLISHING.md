@@ -1,22 +1,22 @@
 # Contents of this snapshot
 
-Published 2026-11-19 from the private development repository (CollectionKit, commit `4ccba17370`), as a snapshot
+Published 2026-12-02 from the private development repository (CollectionKit, commit `4988c06c9c`), as a snapshot
 without its history. Work in progress lands on `next`; `main` follows at the milestones.
 
 - `docs/bundle-format.md`
 - `sensors/sensor-service` (71 files)
-- `src/CollectionKit.Core` (8 files)
+- `src/CollectionKit.Core` (9 files)
 - `src/CollectionKit.Core.Tests` (3 files)
 - `src/CollectionKit.Embeddings` (3 files)
 - `src/CollectionKit.Embeddings.Tests` (2 files)
 - `src/CollectionKit.Explorer` (13 files)
-- `src/CollectionKit.Explorer.Tests` (12 files)
+- `src/CollectionKit.Explorer.Tests` (15 files)
 - `src/CollectionKit.Journey` (2 files)
 - `src/CollectionKit.Lidar` (19 files)
 - `src/CollectionKit.Lidar.Tests` (15 files)
 - `src/CollectionKit.Processing` (15 files)
-- `src/CollectionKit.Processing.Tests` (2 files)
-- `src/CollectionKit.Rendering` (9 files)
+- `src/CollectionKit.Processing.Tests` (3 files)
+- `src/CollectionKit.Rendering` (11 files)
 - `tools/kiosk` (3 files)
 - `tools/monitor` (4 files)
 - `vendor/UMAP` (17 files)

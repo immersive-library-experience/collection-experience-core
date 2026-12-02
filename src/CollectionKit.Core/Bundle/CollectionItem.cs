@@ -35,7 +35,8 @@ public sealed class CollectionItem
     public string MediaFile { get; set; } = string.Empty;
 
     /// <summary>Free-form source-specific metadata (publisher, genre, materials, OCLC number…).
-    /// Search providers index these; renderers can show them in detail panels.</summary>
+    /// Search providers index these, and renderers can show them in detail panels, all but the hints
+    /// that are for the renderer alone (<see cref="RendererHints"/>).</summary>
     public Dictionary<string, string> Fields { get; set; } = new();
 
     /// <summary>Typed relations to other items in the same bundle (e.g. a news item

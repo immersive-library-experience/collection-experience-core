@@ -500,7 +500,12 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
     let captionAfter = 0.7                           // seconds of standing still
     let hintAfter = 2.5
     let hintQuietAfterGesture = 20.0
-    let noteGesture () = lastGestureAt <- DateTime.UtcNow
+    // the tour (Tour.fs) waits for hands-on quiet: a touch, the lidar, a hand, a click, the wheel
+    // or a key - not the radar, and not a mouse that only moves
+    let mutable tourTouchedAt = DateTime.UtcNow
+    let noteGesture () =
+        lastGestureAt <- DateTime.UtcNow
+        tourTouchedAt <- DateTime.UtcNow
 
     let mutable cursorFrames, dragFrames, zoomFrames = 0, 0, 0 // continuous streams, summarised in the log
 
@@ -1167,7 +1172,7 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
         // "window": "windowed" opts out for development). Esc still quits from the base state.
         if kiosk then
             Rendering.showFacets <- false // the themalijn panel is development chrome; the styling room switches lines
-            // The chosen monitor edge to edge, above everything, display kept awake. Esc from
+            // The chosen monitor edge to edge, above everything (unless --not-on-top), display kept awake. Esc from
             // the opening cloud still ends the process — exit 0 tells the watchdog the
             // operator meant it.
             let screens = Screen.AllScreens
@@ -1181,7 +1186,9 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
             // mixes coordinate spaces.
             this.AutoScaleMode <- AutoScaleMode.None
             this.Bounds <- targetBounds
-            this.TopMost <- true
+            // --not-on-top (Titus 27-11-2026): the wall still fills its monitor, but other windows (a
+            // browser with the styling room, a terminal) can come in front of it; Alt+Tab brings it back
+            this.TopMost <- not (Array.contains "--not-on-top" (Environment.GetCommandLineArgs()))
             this.Shown.Add(fun _ ->
                 this.Bounds <- targetBounds
                 printfn $"kiosk: window {this.ClientSize.Width}×{this.ClientSize.Height} at {this.Location.X},{this.Location.Y}, dpi {this.DeviceDpi}")
@@ -1215,6 +1222,8 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
                 | None -> Seq.init scene.Bundle.Items.Count id
             let inView =
                 candidates
+                // a schakel (a person, a group) hangs in de dwaal only: never brought forward on its own
+                |> Seq.filter (fun i -> scene.Bundle.Items[i].Kind <> "schakel")
                 |> Seq.filter (fun i ->
                     let sx, sy = Camera.worldToScreen cam (positions[i][0], positions[i][1])
                     sx > w * 0.15f && sx < w * 0.85f && sy > h * 0.12f && sy < h * 0.88f)
@@ -1237,6 +1246,7 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
             Rendering.Attract.set attractActive
             if attractActive then
                 match model.Stage with
+                | Cloud None when Tour.active -> () // the tour does the idle wall (Tour.fs)
                 | Cloud None ->
                     // Drift: op de tijdlijn een gestage reis door de tijd, elders een lome lus
                     if Scene.timePinned model.LayoutName then dispatch (PanBy(-0.6f, 0f))
@@ -1319,6 +1329,8 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
         let mutable inputTick : unit -> unit = ignore
         /// The presence spring and the focus line, for the same reason
         let mutable presenceStep : unit -> unit = ignore
+        /// The tour (Tour.fs): its plan, the camera, how engaged the wall is
+        let mutable tourStep : unit -> unit = ignore
         let requestFrame () =
             if not framePending then
                 framePending <- true
@@ -1476,6 +1488,7 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
             beforeFrame (min 100.0 sinceLast)
             inputTick ()
             presenceStep ()
+            tourStep ()
             if inertiaTimer.Enabled then inertiaStep ()
             panStep (min 100.0 sinceLast)
             scene.OnImageReady <- repaintWhenSharper
@@ -1803,7 +1816,7 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
                         relaxVelocity <- current |> Array.map (fun _ -> [| 0f; 0f |])
                     let visible = visibleNow ()
                     let lifted = Rendering.Lift.current ()
-                    let shown i = lifted = Some i || (match visible with Some set -> set.Contains i | None -> true)
+                    let shown i = lifted = Some i || ((match visible with Some set -> set.Contains i | None -> true) && Tour.alpha i > 0.05f)
                     let shownCount = match visible with Some set -> set.Count | None -> baked.Length
                     let size = (int (viewW ()), int (viewH ()))
                     if abs (model.Camera.Zoom - relaxLastZoom) > 0.02f * relaxLastZoom || size <> relaxLastSize || shownCount <> relaxLastShown then
@@ -1864,7 +1877,7 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
         let presenceHome () =
             if touch.Contacts.IsEmpty && model.Stage = Cloud None then
                 Rendering.Lift.release ()
-                dispatch ResetView
+                if not Tour.active then dispatch ResetView // with the tour the wall goes on from where it is
                 zoomNow <- 1f
                 leanNow <- 0f
                 zoomAnchorX <- -1f
@@ -1932,7 +1945,7 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
                 // because zooming around a point that jumps pans the view
                 let anchorTarget = if mode <> Joystick.Lean && fresh then presenceLateralS * viewW () else viewW () / 2f
                 zoomAnchorX <- (if zoomAnchorX < 0f then anchorTarget else zoomAnchorX + (anchorTarget - zoomAnchorX) * kz)
-                if abs (zoom' - zoomNow) > 3e-4f then
+                if abs (zoom' - zoomNow) > 3e-4f && not Tour.active then // with the tour its camera zooms (tourStep)
                     dispatch (ZoomAt(zoom' / zoomNow, zoomAnchorX, viewH () * 0.55f))
                 leanNow <- lean'
                 zoomNow <- zoom'
@@ -1943,6 +1956,16 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
                     if abs px > 0.01f then
                         panPush (px * wJoy) 0f
                         joyMovedPx <- joyMovedPx + abs px * wJoy
+                        joyWasSteering <- true
+                // the tour: from the moment someone is detected the time walks with them (tourWalk 1:
+                // what is in front of them stays in front of them; below 0 they walk through time),
+                // until the joystick zone takes over
+                let farWalk = if Tour.active && mode <> Joystick.Lean then 1f - wJoy else 0f
+                if fresh && farWalk > 0.01f && not passerBy then
+                    let px = (presenceLateralS - joyPrevX) * float32 Theme.tourWalk * viewW ()
+                    if abs px > 0.01f then
+                        panPush (px * farWalk) 0f
+                        joyMovedPx <- joyMovedPx + abs px * farWalk
                         joyWasSteering <- true
             elif fresh then skControl.Invalidate() // keep the glow alive while the visitor gestures
             joyPrevX <- presenceLateralS
@@ -2021,7 +2044,7 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
                 let candidates =
                     [ for i in 0 .. min scene.Bundle.Items.Count positions.Length - 1 do
                         let kind = scene.Bundle.Items[i].Kind
-                        if shown i && (kind = "album" || kind = "news" || kind = "movement") then
+                        if shown i && Tour.hittable i && (kind = "album" || kind = "news" || kind = "movement") then
                             let r = Rendering.itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depth i
                             let d = abs (r.MidX - colX) / lensW
                             if d < 1f && r.Bottom > 0f && r.Top < h then
@@ -2073,7 +2096,7 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
                     seq {
                         for i in 0 .. scene.Bundle.Items.Count - 1 do
                             let kind = scene.Bundle.Items[i].Kind
-                            if shown i && kind <> "period" && kind <> "event" then
+                            if shown i && Tour.hittable i && kind <> "period" && kind <> "event" then
                                 let rect = Rendering.itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depth i
                                 if rect.Right > 0f && rect.Left < w then
                                     yield { Focus.Index = i; Focus.CenterX = rect.MidX; Focus.CenterY = rect.MidY
@@ -2102,6 +2125,78 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
                     swipeHintLogged <- false
                 skControl.Invalidate()
         presenceStep <- presenceTick
+
+        // ── The tour (Tour.fs, docs/beeldengeluid-rondleiding.md) ─────────────
+        // Nothing touched for tourAfter seconds and nobody detected: the wall tours its streams.
+        // Someone detected: the turns stop, the time walks with them and the wall fills in as they
+        // come closer. A touch, a click, the wheel or a key: the wall is theirs at once.
+        let mutable tourLast = clock.Elapsed.TotalSeconds
+        let mutable tourWasEngaged = true
+        let mutable tourLogAt = 0.0
+        tourStep <- fun () ->
+            let now = clock.Elapsed.TotalSeconds
+            let dt = min 0.1 (now - tourLast)
+            tourLast <- now
+            let streamModel = if Tour.enabled && model.Stage = Cloud None then Scene.streamModelFor scene model.LayoutName else None
+            match streamModel with
+            | Some sm when sm.Runs.Length > 0 ->
+                Tour.active <- true
+                Tour.bind scene.Bundle.Items (Scene.albumQuantiles scene) (Scene.newsQuantiles scene) sm
+                let visible = visibleNow ()
+                let baseSize = baseSizeNow ()
+                let depth = depthScaleNow ()
+                let view: Tour.View =
+                    { Model = sm; Items = scene.Bundle.Items; Positions = positionsNow ()
+                      Shown = (fun i -> match visible with Some set -> set.Contains i | None -> true)
+                      Width = viewW (); Height = viewH (); HomeZoom = model.HomeCamera.Zoom; Camera = model.Camera
+                      Height0 = (fun cam i -> Rendering.unliftedHeight cam model.HomeCamera.Zoom baseSize scene depth i) }
+                let quietFor = (DateTime.UtcNow - tourTouchedAt).TotalSeconds
+                let handsOn = quietFor < Theme.tourAfter || not touch.Contacts.IsEmpty || not model.SearchResults.IsEmpty || ArticleBrowser.isOpen ()
+                let fresh = presenceFresh ()
+                let target =
+                    if handsOn then 1f
+                    elif fresh then Tour.engagementFor presenceProximityS presence.Handover
+                    else 0f
+                let e = Tour.engagement
+                let e' =
+                    if handsOn && quietFor < 1.0 then 1f // a touch: the wall is theirs at once
+                    elif target > e then e + (target - e) * (1f - exp (-float32 dt / 0.5f))
+                    else e + (target - e) * (1f - exp (-float32 dt / 2.0f))
+                Tour.engagement <- (if abs (e' - target) < 0.002f then target else e')
+                // someone there (detected, or a hand on the wall): the tour holds still; nobody: it
+                // runs, also while the wall is still thinning out (no empty pause before the flight)
+                let engaged = target > 0f
+                if engaged && not tourWasEngaged then
+                    Tour.keepFeatured ()
+                    Tour.interrupt ()
+                    if inputLog then printfn $"""tour: {(if handsOn then "a touch" else "someone detected")} - the large covers stay ({Tour.kept.Count}), the wall fills in"""
+                elif not engaged && tourWasEngaged && inputLog then printfn "tour: nobody there - the tour goes on"
+                tourWasEngaged <- engaged
+                if engaged then
+                    // what they see now stays: the guide's rings, the lift, the caption they stood still for
+                    for (i, p) in Rendering.Guide.rings do
+                        if p > 0.5f then Tour.keep i
+                    Rendering.Lift.current () |> Option.iter Tour.keep
+                    if focusCaption > 0.5f then focusItem |> Option.iter Tour.keep
+                if target <= 0f && Tour.engagement < 0.3f then Tour.fadeKept (float32 dt)
+                if not engaged then
+                    // nobody there: what was lifted goes back first, and the dwaal's swarm round it with
+                    // it; otherwise the swarm would ride along on the tour's camera (release is guarded:
+                    // nothing while nothing is lifted or it is already going back)
+                    Rendering.Lift.release ()
+                    model <- { model with Camera = clampCamera (Tour.advance view dt) }
+                    if inputLog && now - tourLogAt > 10.0 then
+                        tourLogAt <- now
+                        printfn $"{Tour.describe view}"
+                elif fresh && not handsOn && not presenceHanded && touch.Contacts.IsEmpty then
+                    // from the tour's framing to the wall's own as they come closer
+                    let w, h = viewW (), viewH ()
+                    let anchorX = presenceLateralS * w
+                    let glassZoom = model.HomeCamera.Zoom * (1f + float32 Theme.presenceZoomNear)
+                    let goal = Tour.engagedCamera view anchorX glassZoom
+                    let k = 1f - exp (-float32 dt / max 0.2f (float32 Theme.presenceZoomDamping))
+                    model <- { model with Camera = clampCamera (Tour.easeCamera model.Camera goal k anchorX h) }
+            | _ -> Tour.active <- false
         let presenceTimer = new Timer(Interval = 33)
         presenceTimer.Tick.Add(fun _ -> presenceTick ())
         presenceTimer.Start()
@@ -2137,6 +2232,7 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
                                     (depthScaleNow ()) (visibleNow ()) (float32 e.X / uiScale, float32 e.Y / uiScale))))
 
         skControl.MouseWheel.Add(fun e ->
+            tourTouchedAt <- DateTime.UtcNow
             noteInteraction ()
             if inCloud () then
                 dispatch (ZoomAt(exp (float32 e.Delta / 800f), float32 e.X / uiScale, float32 e.Y / uiScale)))
@@ -2153,6 +2249,7 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
         this.KeyUp.Add(fun e -> if e.KeyCode = Keys.P then presenceByKey <- false)
         this.KeyDown.Add(fun e ->
             if e.KeyCode <> Keys.F12 then noteInteraction () // the frame capture is not a visitor
+            if e.KeyCode <> Keys.F12 && e.KeyCode <> Keys.P && e.KeyCode <> Keys.I then tourTouchedAt <- DateTime.UtcNow
             if searchBox.Focused && e.KeyCode <> Keys.Escape then () // let the textbox type
             else
                 match e.KeyCode with
@@ -2177,8 +2274,13 @@ type ExplorerForm(initialScene: Scene, searchProvider: ISearchProvider option, p
                     printfn $"""streams: {(if Theme.streamOrder >= 0.5 then "de langste stroming in het midden" else "de zwaarste stroming in het midden")} (streamOrder {int Theme.streamOrder}; theme.json wint bij de volgende save)"""
                     skControl.Invalidate()
                 | Keys.P ->
-                    if not presenceByKey && inputLog then printfn "presence: P held - a visitor at the mouse (x = place along the window, y = distance: bottom is the glass)"
+                    if not presenceByKey && inputLog then printfn "presence: P held - a visitor at the mouse (x = place along the window, y = distance: the top is the glass)"
                     presenceByKey <- true
+                | Keys.I when Tour.enabled ->
+                    // the tour now, for trying it: as if nobody had touched anything for a while
+                    tourTouchedAt <- DateTime.MinValue
+                    Tour.engagement <- min Tour.engagement 0.3f
+                    printfn "tour: now (I) - a click, the wheel or another key ends it"
                 | Keys.J ->
                     Theme.joystickMode <- float ((int (Math.Round Theme.joystickMode) + 1) % 4)
                     printfn $"joystick: {Joystick.describe (Joystick.modeOf Theme.joystickMode)} (joystickMode {int Theme.joystickMode}; theme.json wint bij de volgende save)"

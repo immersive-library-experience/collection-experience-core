@@ -68,6 +68,11 @@ let private tuneScene (profile: ExplorerProfile) (scene: Scene.Scene) =
      | true, chips ->
          scene.ThreadChips <- chips.Split(',') |> Array.map (fun s -> s.Trim()) |> Array.filter ((<>) "") |> List.ofArray
      | _ -> ())
+    // renderer "dwaal": "true" gathers what is related round a selected work (Rendering.Dwaal; the Fonos wall)
+    Rendering.Dwaal.enabled <-
+        (match profile.Renderer.TryGetValue "dwaal" with
+         | true, v -> v.Trim().ToLowerInvariant() = "true"
+         | _ -> false)
     (match profile.Renderer.TryGetValue "openingPeriod" with
      | true, period ->
          match period.Split '-' with
@@ -144,7 +149,8 @@ let private startSyncProcess (profile: ExplorerProfile) =
 let private screenshot (profile: ExplorerProfile) (scene: Scene.Scene) (searchProvider: ISearchProvider option)
                        (registry: ProviderRegistry) (layoutOverride: string option) (stage: Stage)
                        (search: string option) (animateSteps: int option) (zoomFactor: float32 option)
-                       (size: (int * int) option) (uiScale: float32) (lift: int option) (presenceAt: (float32 * float32) option) (others: string option) (outPath: string) =
+                       (size: (int * int) option) (uiScale: float32) (lift: int option) (presenceAt: (float32 * float32) option) (others: string option)
+                       (tourAt: (int * float32 * float32) option) (outPath: string) =
     scene.SyncImages <- true // headless: every image decodes on this thread, so the frame is complete
     Scene.loadThumbnails scene
 
@@ -245,6 +251,44 @@ let private screenshot (profile: ExplorerProfile) (scene: Scene.Scene) (searchPr
             Journey.update (ZoomAt(factor, float32 width / 2f, float32 height / 2f)) model |> fst
         | None -> model
 
+    // --tour run,progress[,engagement]: a still of the tour (Tour.fs) - the camera close on one
+    // stream, its large covers grown; engagement 0 = nobody there, more = someone coming closer
+    // (with --presence the visitor's distance sets it, and they keep what was large)
+    let model =
+        match tourAt with
+        | Some(r, p, e) ->
+            Tour.enabled <- true
+            match Scene.streamModelFor scene layoutName with
+            | Some sm when sm.Runs.Length > 0 ->
+                Tour.active <- true
+                Tour.bind scene.Bundle.Items (Scene.albumQuantiles scene) (Scene.newsQuantiles scene) sm
+                let visible = Scene.visibleFor scene layoutName model.Stage model.SearchResults 1.0
+                let baseSize = Scene.baseItemSizeFor scene layoutName
+                let depth = Scene.depthScaleFor scene layoutName
+                let view: Tour.View =
+                    { Model = sm; Items = scene.Bundle.Items; Positions = Scene.positionsFor scene layoutName model.Stage
+                      Shown = (fun i -> match visible with Some set -> set.Contains i | None -> true)
+                      Width = float32 width; Height = float32 height; HomeZoom = model.HomeCamera.Zoom; Camera = model.Camera
+                      Height0 = (fun cam i -> Rendering.unliftedHeight cam model.HomeCamera.Zoom baseSize scene depth i) }
+                for (c, _, _, n) in Tour.candidates view do
+                    let years = match Tour.runYears scene.Bundle.Items c with Some(a, b) -> $"{a}-{b}" | None -> "?"
+                    printfn $"tour: run {c} = {sm.Runs[c].Line} {years}, {n} albums"
+                let cam = Tour.still view r p
+                let e = match presenceAt with Some(_, proximity) -> Tour.engagementFor proximity 0.85f | None -> e
+                Tour.engagement <- e
+                let cam =
+                    if e > 0.02f then
+                        Tour.keepFeatured ()
+                        let anchorX = match presenceAt with Some(lateral, _) -> lateral * float32 width | None -> float32 width / 2f
+                        Tour.engagedCamera { view with Camera = cam } anchorX (model.HomeCamera.Zoom * (1f + float32 Theme.presenceZoomNear))
+                    else cam
+                printfn $"{Tour.describe { view with Camera = cam }}, engagement {e:F2}"
+                { model with Camera = cam }
+            | _ ->
+                eprintfn "tour: no streams on this layout"
+                model
+        | None -> model
+
     // --lift N: the item lifted, its growth complete (the neighbours stay where the bake put
     // them: the relaxation only runs in the window), for styling the panel and its text
     match lift with
@@ -310,11 +354,13 @@ let main argv =
     match arg "--profile" with
     | None ->
         eprintfn "usage: CollectionKit.Explorer --profile <profile.json> [--windowed [--maximized]] [--osc-port 7401] [--input-log]"
-        eprintfn "                              [--kiosk] [--monitor N|span|0,1,2,3] [--ui-scale 1.5] [--telemetry <dir>] [--cpu]"
-        eprintfn "                              [--select-method panel|lift|lift-lidar]"
+        eprintfn "                              [--kiosk [--not-on-top]] [--monitor N|span|0,1,2,3] [--ui-scale 1.5] [--telemetry <dir>] [--cpu]"
+        eprintfn "                              [--select-method panel|lift|lift-lidar] [--dwaal]"
         eprintfn "                              [--theme theme.json] [--select index | --immersed index | --network index]"
         eprintfn "       CollectionKit.Explorer --profile <profile.json> --screenshot out.png [--layout name] [--select index] [--zoom factor]"
         eprintfn "                              [--size 3840x2160] [--ui-scale 1.5] [--theme theme.json] [--lift index] [--presence 0.6,0.7] [--others 0.2,0.5;0.9,0.3]"
+        eprintfn "                              [--dwaal]  (with --network or --lift: the swarm of related works round it)"
+        eprintfn "                              [--tour run,progress[,engagement]]   (the window: --tour switches the tour on)"
         eprintfn ""
         eprintfn "styling:  colours and fonts live in theme.json next to the profile (see docs/styling.md);"
         eprintfn "          the window reloads it on save, or on T. The stage flags open the window straight"
@@ -323,6 +369,10 @@ let main argv =
     | Some profilePath ->
         let wall = loadWall profilePath
         let profile, scene, searchProvider, registry = wall.Profile, wall.Scene, wall.SearchProvider, wall.Registry
+        // --dwaal: de dwaal on this wall even when its profile does not ask for it (to try it out); a still shows the
+        // swarm gathered (it has no time to fly)
+        if Array.contains "--dwaal" argv then Rendering.Dwaal.enabled <- true
+        if (arg "--screenshot").IsSome then Rendering.Dwaal.animate <- false
 
         // Styling (colours, font families) comes from theme.json so it can be changed without a
         // rebuild — the interactive host watches the file and restyles on save. Applied before
@@ -333,6 +383,14 @@ let main argv =
 
         // Where the wall opens: the curated cloud, or the stage a stage flag names
         let stage = stageFrom arg
+
+        // The tour (Tour.fs): nobody in front of the wall, it shows its streams one by one.
+        // --tour or renderer "tour": "true"
+        Tour.enabled <-
+            Array.contains "--tour" argv
+            || (match profile.Renderer.TryGetValue "tour" with
+                | true, flag -> flag.Trim().ToLowerInvariant() = "true"
+                | _ -> false)
 
         // Chrome scale for big screens (--ui-scale or renderer "uiScale"): labels, chips and
         // the tijdsnede grow with it; the wall keeps its camera
@@ -373,6 +431,12 @@ let main argv =
                        uiScale (arg "--lift" |> Option.map int)
                        (arg "--presence" |> Option.map (fun s -> let p = s.Split ',' in Single.Parse(p[0], Globalization.CultureInfo.InvariantCulture), Single.Parse(p[1], Globalization.CultureInfo.InvariantCulture)))
                        (arg "--others")
+                       (arg "--tour" |> Option.bind (fun s ->
+                            let p = s.Split ','
+                            let f (k: int) (d: float32) = if p.Length > k then Single.Parse(p[k], Globalization.CultureInfo.InvariantCulture) else d
+                            match Int32.TryParse p[0] with
+                            | true, r -> Some(r, f 1 0.4f, f 2 0f)
+                            | _ -> None))
                        outPath
             0
         | None ->

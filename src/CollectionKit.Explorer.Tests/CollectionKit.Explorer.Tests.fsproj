@@ -18,9 +18,12 @@
     <Compile Include="DensityTests.fs" />
     <Compile Include="RelaxTests.fs" />
     <Compile Include="StreamsTests.fs" />
+    <Compile Include="TourTests.fs" />
+    <Compile Include="TimeAxisTests.fs" />
     <Compile Include="ChromeTests.fs" />
     <Compile Include="ThemeFileTests.fs" />
     <Compile Include="KnobsTests.fs" />
+    <Compile Include="DwaalTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

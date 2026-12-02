@@ -4,7 +4,8 @@ namespace CollectionKit.Processing;
 
 /// <summary>
 /// Open baseline search: case-insensitive substring matching over title, creator, summary and
-/// fields, scored by field weight and match position. Deliberately simple — it exists so the
+/// fields (all but the renderer's own, <see cref="RendererHints"/>), scored by field weight and
+/// match position. Deliberately simple — it exists so the
 /// open-only profile has working search out of the box. The proprietary character-pattern fuzzy
 /// engine plugs in as a drop-in ISearchProvider upgrade (typo tolerance, product codes, ranking).
 /// </summary>
@@ -26,7 +27,8 @@ public sealed class BasicSearchProvider : ISearchProvider
             Add(i, item.Subtitle, "subtitle", 0.6f);
             Add(i, item.Summary, "summary", 0.4f);
             foreach (var (key, value) in item.Fields)
-                Add(i, value, key, 0.5f);
+                if (!RendererHints.IsRendererOnly(key))   // layout numbers, not words a visitor looks for
+                    Add(i, value, key, 0.5f);
         }
 
         void Add(int itemIndex, string text, string field, float weight)

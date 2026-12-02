@@ -43,7 +43,8 @@ module Spotlight =
         let t = (now / period + phase) % 1.0
         // a raised cosine: it starts and ends with zero slope, so the growth eases in and out
         // (a half sine would begin at full speed - a visible kick)
-        if t < share then float32 (0.5 * (1.0 - cos (2.0 * Math.PI * t / share))) else 0f
+        // (during the tour the large covers take turns instead: Tour.spotlightShare)
+        if t < share then float32 (0.5 * (1.0 - cos (2.0 * Math.PI * t / share))) * Tour.spotlightShare () else 0f
 
     /// the size factor of item i at this moment
     let grow (i: int) : float32 = 1f + (float32 spotlightGrow - 1f) * weight i
@@ -79,6 +80,8 @@ module Lift =
     let current () = if item >= 0 then Some item else None
     /// lifted and staying up
     let isLifted (i: int) = i = item && not releasing
+    /// lifted by a visitor's own choice and staying up (not by the guide or attract mode): de dwaal gathers round it
+    let chosen () = if item >= 0 && not releasing && not guided then Some item else None
     /// seconds since the standing lift began (negative while shrinking back, or none): the
     /// selection echo reads this to time its rings
     let age () = if item >= 0 && not releasing then Spotlight.clock () - since else -1.0
@@ -332,7 +335,7 @@ module private StreamLayers =
 
 /// Card kinds render as text tiles instead of covers: "news" as newspaper clippings,
 /// "movement" as era/genre markers (slightly larger, dark blue).
-let private isCard (kind: string) = kind = "news" || kind = "movement"
+let private isCard (kind: string) = kind = "news" || kind = "movement" || kind = "schakel"
 
 /// What the KB allows for a newspaper article (field "rechten", CollectionKit.Import.MusicNews):
 /// "vrij" = the whole page may be shown; anything else = a thumbnail of the page within 200 x 200
@@ -456,13 +459,558 @@ let private drawNewsPage (canvas: SKCanvas) (scene: Scene) (item: int) (backdrop
         | _ -> false
     page, readable
 
+/// De dwaal, the fourth step of Fonos ("Sta stil / Beweeg / Kies / Dwaal verder"; "herkenning als ingang, verdwalen
+/// als route, de toevalstreffer als bestemming"). A visitor selects an album, an article or a stroming, and what is
+/// related gathers round it on the wall: the articles about it, its stroming and two more albums of that stroming,
+/// what is like it, what is of the same year, each with a word for why. A tap on one of them makes it the new centre:
+/// the visitor wanders on. The previous centre stays in the swarm as "vorige", the way back. The rest of the wall
+/// steps back under a veil; a tap on it closes the swarm. On a time-pinned wall of a swarm journey whose profile asks
+/// for it (renderer "dwaal": "true"), round the work in the side panel (the mouse) or the work a visitor lifted (the
+/// kiosk); the satellites are drawn and hit where they hang in the swarm (itemRect asks `place`).
+module Dwaal =
+    let mutable enabled = false
+    /// false: the swarm stands at once (a still, the screenshot mode, has no time to gather)
+    let mutable animate = true
+    /// at most this many satellites round a centre (the way back included)
+    let maxSatellites = 8
+    /// how long the swarm takes to gather, in seconds
+    let gatherSeconds = 0.55
+
+    /// A satellite: the item, its word for why, and whether the bond is the bundle's own (a link) or a likeness
+    type Satellite = { Item: int; Why: string; Linked: bool }
+
+    let mutable private centre = -1
+    let mutable private previous = -1
+    let mutable private since = DateTime.MinValue
+    let mutable private satellites: Satellite[] = [||]
+    let private slots = Collections.Generic.Dictionary<int, SKRect>()
+    let mutable private progress = 1f
+    let mutable private scene0: Scene option = None
+    /// where each item of the swarm was drawn last; a new swarm starts its items from there (a tapped satellite flies
+    /// from its place in the old swarm to the middle of the new one), and what leaves the swarm flies home from there
+    let private drawn = Collections.Generic.Dictionary<int, SKRect>()
+    let private from = Collections.Generic.Dictionary<int, SKRect>()
+    let mutable private veilFrom = 0f
+    /// per scene: item index by id, and per item the links that point to it (source, relation)
+    let mutable private links: (Scene * Collections.Generic.Dictionary<string, int> * (int * string) list array) option = None
+
+    let private linksOf (scene: Scene) =
+        match links with
+        | Some(s, ids, incoming) when LanguagePrimitives.PhysicalEquality s scene -> ids, incoming
+        | _ ->
+            let items = scene.Bundle.Items
+            let ids = Collections.Generic.Dictionary<string, int>()
+            items |> Seq.iteri (fun i item -> ids[item.Id] <- i)
+            let incoming = Array.create items.Count []
+            items |> Seq.iteri (fun i item ->
+                for link in item.Links do
+                    match ids.TryGetValue link.TargetId with
+                    | true, target -> incoming[target] <- (i, link.Relation) :: incoming[target]
+                    | _ -> ())
+            links <- Some(scene, ids, incoming)
+            ids, incoming
+
+    let private yearOf (item: CollectionKit.Core.CollectionItem) = if item.Date.HasValue then item.Date.Value.Year else 0
+
+    /// A name as the importer compares an album's maker with a stroming's artiesten (MatchesArtist in the MusicNews
+    /// importer): its words (lower case, without what stands in parentheses, without a leading "the"), and the words of
+    /// each credit part of two words or more ("Ronnie Flex" of "Lil' Kleine & Ronnie Flex")
+    let private nameWords (name: string) =
+        let words (n: string) =
+            let t = n.ToLowerInvariant()
+            let t = match t.IndexOf '(' with p when p > 0 -> t.Substring(0, p) | _ -> t
+            let w = Text.RegularExpressions.Regex.Replace(t, @"[^\w\s']", " ").Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            if w.Length > 0 && w[0] = "the" then w[1..] else w
+        let parts =
+            Text.RegularExpressions.Regex.Split(name, @"\s*(?:&|\+|/|,|\band\b|\ben\b|\bwith\b|\bmet\b|\bfeaturing\b|\bfeat\.)\s*",
+                                                Text.RegularExpressions.RegexOptions.IgnoreCase)
+        [ yield words name
+          if parts.Length > 1 then
+              for p in parts do
+                  let w = words p
+                  if w.Length >= 2 then yield w ]
+        |> List.filter (fun w -> w.Length > 0)
+
+    /// Two names are one maker when they are the same, or the shorter, of two words or more, begins the longer ("Bill
+    /// Evans" and "Bill Evans Trio"); a first name alone never
+    let private sameMaker (a: string[]) (b: string[]) =
+        a = b || (let shorter, longer = if a.Length < b.Length then a, b else b, a
+                  shorter.Length >= 2 && longer[.. shorter.Length - 1] = shorter)
+
+    /// How much stroming `s` is about the maker of album `a`, by the artiesten it names: 0 it names the maker first (it is
+    /// about them: "Kleinkunst & chansons" for Boudewijn de Groot), 1 it names them further on ("Herman Brood & His Wild
+    /// Romance" names him fourth), 2 not at all (an album it took by number, or a bundle without artiesten)
+    let private bondOf (stroming: CollectionKit.Core.CollectionItem) (album: CollectionKit.Core.CollectionItem) =
+        match album.Creator, stroming.Fields.TryGetValue "artiesten" with
+        | maker, (true, named) when not (String.IsNullOrWhiteSpace maker) && not (String.IsNullOrWhiteSpace named) ->
+            let ours = nameWords maker
+            let names = named.Split(',', StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries)
+            match names |> Array.tryFindIndex (fun n -> nameWords n |> List.exists (fun x -> ours |> List.exists (sameMaker x))) with
+            | Some 0 -> 0
+            | Some _ -> 1
+            | None -> 2
+        | _ -> 2
+
+    /// The satellites of centre `c`. First the way back ("vorige"), then the bundle's own links, a few of each kind
+    /// (an album: two articles about it, its stroming and two more albums of that stroming; an article: the album it
+    /// is about and two more articles about that album; a stroming: four of its albums); then always room for the
+    /// chance find: two that are like it (the kNN neighbours) and one of the same year. What is left fills from the
+    /// same sources, in the same order. Two satellites never carry the same title (two papers that printed the same
+    /// piece on the same day are one find), and an item that several sources name is counted, and worded, by the
+    /// strongest bond: a second stroming of the album that is also its neighbour is a "stroming", and does not take
+    /// the place of a chance find.
+    let satellitesFor (scene: Scene) (c: int) : Satellite[] =
+        let items = scene.Bundle.Items
+        let ids, incoming = linksOf scene
+        let picked = Collections.Generic.List<Satellite>()
+        let seen = Collections.Generic.HashSet<int>([ c ])
+        let titleOf (i: int) = (match items[i].Title with null -> "" | t -> t.Trim().ToLowerInvariant())
+        let titles = Collections.Generic.HashSet<string>([ titleOf c ])
+        let addable (i: int) = i >= 0 && i < items.Count && not (seen.Contains i) && not (titles.Contains(titleOf i))
+        let add (i: int) (why: string) (linked: bool) =
+            if picked.Count < maxSatellites && addable i then
+                seen.Add i |> ignore
+                titles.Add(titleOf i) |> ignore
+                picked.Add { Item = i; Why = why; Linked = linked }
+        let outgoing (relation: string) =
+            [ for link in items[c].Links do
+                if link.Relation = relation then
+                    match ids.TryGetValue link.TargetId with
+                    | true, target -> yield target
+                    | _ -> () ]
+        let towards (target: int) (relation: string) =
+            incoming[target] |> List.filter (fun (_, r) -> r = relation) |> List.map fst |> List.rev
+        // the sources, each (how many in the first round, [ item, word, linked ]), best first
+        let year = yearOf items[c]
+        // what an article has to do with an album, on the importer's grounds (content session, 27-11-2026): "about"
+        // the album itself (its title in the piece, or confirmed by hand), "about-artist" its maker (named, the title
+        // not), "same-moment" chosen by hand for an event, "same-year" only the year; "context-of" is what older
+        // bundles say for the first of these
+        let about = [ "about"; "context-of" ]
+        let towardsAny (target: int) (relations: string list) = relations |> List.collect (towards target)
+        let outgoingAny (relations: string list) = relations |> List.collect outgoing
+        let artistOf (i: int) =
+            match items[i].Creator with
+            | null -> "de artiest"
+            | s when s.Trim() = "" -> "de artiest"
+            | s -> let s = s.Trim() in if s.Length > 24 then s.Substring(0, 23).TrimEnd() + "…" else s
+        // the schakels (content session, 27-11-2026): an album → a person or a group by what they did on it, a schakel →
+        // the group it was in or came from
+        let roles = [ "tekst"; "muziek"; "productie"; "lid"; "label" ]
+        let isSchakel (i: int) = items[i].Kind = "schakel"
+        let albumsOf (s: int) = [ for r in roles do for a in towards s r do if items[a].Kind = "album" then yield a, r ]
+        let groupsOf (s: int) = [ for link in items[s].Links do
+                                    if link.Relation = "lid-van" then
+                                        match ids.TryGetValue link.TargetId with
+                                        | true, g -> yield g
+                                        | _ -> () ]
+        let counted (n: int) =
+            match n with
+            | 2 -> "twee" | 3 -> "drie" | 4 -> "vier" | 5 -> "vijf" | 6 -> "zes" | 7 -> "zeven"
+            | n -> string n
+        let linkedSources =
+            match items[c].Kind with
+            | "album" ->
+                // of a stroming's albums the nearest in time first, or each album of it brings the same first one (on
+                // the gothic wall of 28-11-2026 every swarm brought Juju); an equal distance keeps the bundle's order
+                let near (a: int) =
+                    let y = yearOf items[a]
+                    if year <= 0 || y <= 0 then Int32.MaxValue else abs (y - year)
+                // the stroming that is about the maker first (it names them first), then one that names them, then the
+                // rest; of equals the nearest in time, then the one with the fewest albums. Its albums are the first
+                // "zelfde stroming" too. The fewest albums alone (until 28-11-2026) gave Voor de overlevenden "Herman
+                // Brood & His Wild Romance" (three albums, Boudewijn de Groot named fourth) before "Kleinkunst &
+                // chansons", and At Home "Beat-golf rolt door Nederland" before "Shocking Blue — van Haag naar de wereld"
+                let strominge = outgoing "part-of" |> List.sortBy (fun s -> bondOf items[s] items[c], near s, (towards s "part-of").Length)
+                // three or more who did the same on it and were in one group come as that group: "muziek: vijf leden"
+                // of Catapult, not five nearly equal cards (the people are one tap further)
+                let schakels =
+                    [ for r in roles do
+                        let people = [ for s in outgoing r do if isSchakel s then yield s ]
+                        let shared =
+                            people |> List.collect groupsOf |> List.countBy id
+                            |> List.filter (fun (_, n) -> n >= 3) |> List.sortByDescending snd |> List.tryHead
+                        match shared with
+                        | Some(g, n) ->
+                            yield g, sprintf "%s: %s leden" r (counted n)
+                            for s in people do if not (List.contains g (groupsOf s)) then yield s, r
+                        | None -> for s in people -> s, r ]
+                [ 2, [ for n in towardsAny c about -> n, "in de krant", true ]
+                  1, [ for n in towards c "same-moment" -> n, "rond dit moment", true ]
+                  2, [ for s, r in schakels -> s, r, true ]
+                  1, [ for s in strominge -> s, "stroming", true ]
+                  1, [ for n in towards c "about-artist" -> n, "over " + artistOf c, true ]
+                  2, [ for s in strominge do for a in towards s "part-of" |> List.sortBy near do if a <> c then yield a, "zelfde stroming", true ]
+                  1, [ for s, _ in schakels do for a, _ in albumsOf s do if a <> c then yield a, "via " + items[s].Title, true ] ]
+            | "schakel" ->
+                let did = function
+                    | "tekst" -> "schreef de tekst"
+                    | "muziek" -> "schreef de muziek"
+                    | "productie" -> "produceerde"
+                    | "lid" -> "speelde mee"
+                    | "label" -> "op dit label"
+                    | r -> r
+                let didTogether = function
+                    | "tekst" -> "schreven de tekst"
+                    | "muziek" -> "schreven de muziek"
+                    | "productie" -> "produceerden"
+                    | "lid" -> "speelden mee"
+                    | r -> r
+                // a group: the albums its members worked on, "schreven de muziek" when two or more of them did
+                let membersAlbums =
+                    [ for m in towards c "lid-van" do for a, r in albumsOf m -> a, r, m ]
+                    |> List.groupBy (fun (a, r, _) -> a, r)
+                    |> List.map (fun ((a, r), hands) ->
+                        a, (match hands with
+                            | [ _, _, m ] -> "via " + items[m].Title
+                            | _ -> didTogether r), true)
+                [ 4, [ for a, r in albumsOf c -> a, did r, true ]
+                  2, membersAlbums
+                  2, [ for g in outgoing "lid-van" -> g, "lid van", true ]
+                  2, [ for g in outgoing "kwam-voort-uit" -> g, "kwam voort uit", true ]
+                  2, [ for m in towards c "lid-van" -> m, "lid", true ]
+                  2, [ for m in towards c "kwam-voort-uit" -> m, "ging verder als", true ] ]
+            | "news" ->
+                // only an album is what an article "gaat over": its context-of to the stromingen of its year (the
+                // importer still links those, 27-11-2026) says nothing about what the piece is about
+                let isAlbum (i: int) = items[i].Kind = "album"
+                let albums = outgoingAny about |> List.filter isAlbum
+                let artists = outgoing "about-artist" |> List.filter isAlbum
+                [ 1, [ for a in albums -> a, "gaat over", true ]
+                  1, [ for a in artists -> a, "over " + artistOf a, true ]
+                  1, [ for a in outgoing "same-moment" -> a, "rond dit moment", true ]
+                  2, [ for a in albums @ artists do
+                         for n in towardsAny a (about @ [ "about-artist" ]) do if n <> c then yield n, "ook in de krant", true ] ]
+            // a stroming is its albums: they fill all but one place (see linkedRoom)
+            | "movement" -> [ maxSatellites - 1, [ for a in towards c "part-of" -> a, "uit deze stroming", true ] ]
+            | _ -> []
+        let likeness =
+            match scene.Bundle.Neighbors with
+            | null -> []
+            // a schakel comes by a link only, never as "like it" (it has a vector for its place, not for the chance find)
+            | neighbours when c < neighbours.Length -> [ for j in neighbours[c] do if j < items.Count && not (isSchakel j) then yield j, "lijkt op", false ]
+            | _ -> []
+        let sameYear =
+            if year <= 0 then []
+            else
+                // in an order of its own per centre (fixed, so a work always brings the same company): two works of
+                // one year do not bring the same albums. An album's "same-year" articles are of its time, not about
+                // it: "nieuws uit 1969"
+                [ for j in 0 .. items.Count - 1 do if items[j].Kind = "album" && yearOf items[j] = year then yield j, sprintf "ook uit %d" year, false
+                  if items[c].Kind = "album" then
+                      for n in towards c "same-year" do yield n, sprintf "nieuws uit %d" year, false ]
+                |> List.sortBy (fun (j, _, _) -> hash (c, j))
+        // a schakel is a person or a group: its own links are all there is (no neighbours, no year of its own)
+        let sources = if isSchakel c then linkedSources else linkedSources @ [ 2, likeness; 1, sameYear ]
+        // the bundle's own links take at most this many of the first round, so that there is always room for the chance
+        // find (two that are like it and one of its year); what they leave out comes back while there is room
+        // A stroming leaves one place, for one chance find. Until 30-11-2026 it left three, so the lifted U2 stroming
+        // showed 6 of its 11 albums and two "ook uit 1983".
+        let linkedRoom =
+            match items[c].Kind with
+            | "schakel" -> maxSatellites
+            | "movement" -> maxSatellites - 1
+            | _ -> maxSatellites - 3
+        // an item that several sources name belongs to the first (the strongest bond): its word, and its turn
+        let owner = Collections.Generic.Dictionary<int, string * bool>()
+        let own =
+            [ for take, source in sources ->
+                take, Collections.Generic.Queue<int>([ for i, why, linked in source do if owner.TryAdd(i, (why, linked)) then yield i ]) ]
+        // the next of a source that can still join (false: none left)
+        let next (queue: Collections.Generic.Queue<int>) =
+            let mutable joined = false
+            while not joined && queue.Count > 0 do
+                let i = queue.Dequeue()
+                if addable i then
+                    let why, linked = owner[i]
+                    add i why linked
+                    joined <- true
+            joined
+        if previous >= 0 && previous <> c then add previous "vorige" true
+        // the first round: a few of each source (the links within their room); then a turn each, in order, while there
+        // is room
+        own |> List.iteri (fun k (take, queue) ->
+            for _ in 1 .. take do
+                if k >= linkedSources.Length || picked.Count < linkedRoom then next queue |> ignore)
+        let mutable more = true
+        while more && picked.Count < maxSatellites do
+            more <- false
+            for _, queue in own do
+                if next queue then more <- true
+        picked.ToArray()
+
+    /// The centre of this frame (-1 for none). A new centre starts a new swarm; leaving one keeps it as the way back.
+    let active () = centre >= 0 && satellites.Length > 0
+    let centreItem () = centre
+    let current () = satellites
+    /// seconds since this swarm (or the end of the last one) began; a still has had all the time it needs
+    let private elapsed () = if animate then (DateTime.UtcNow - since).TotalSeconds else 1e6
+    /// 0..1, eased: how far what moves has moved: the centre to the middle of the ring, what carries over from the
+    /// last swarm to its new place, what was let go to where it hangs, and the veil
+    let gathered () = 1f - (1f - progress) * (1f - progress) * (1f - progress)
+    /// 0..1: how far the wall has stepped back; it stays back from one swarm to the next, and comes forward again
+    /// when the last one goes
+    let veil () = veilFrom + ((if active () then 1f else 0f) - veilFrom) * gathered ()
+    /// whether anything of de dwaal is to be drawn this frame (a swarm, or the veil still lifting)
+    let shown () = active () || veil () > 0.004f
+
+    /// How the satellites come: after `popDelay` (the lift's echo rings go out first; set per swarm by `update`) they
+    /// pop out of the centre one after another, `popStagger` apart, each in `popSeconds` with a little overshoot
+    let mutable private popDelay = 0.0
+    let popSeconds = 0.45
+    let popStagger = 0.07
+    let private order = Collections.Generic.Dictionary<int, int>()
+    /// 0..1, not eased: how far satellite `i` has popped out (its word and thread come with it)
+    let popped (i: int) =
+        match order.TryGetValue i with
+        | true, k -> float32 (max 0.0 (min 1.0 ((elapsed () - popDelay - float k * popStagger) / popSeconds)))
+        | _ -> 1f
+    /// ease out with an overshoot: past 1 a little, then back (the pop)
+    let private backOut (t: float32) =
+        let c1 = 1.70158f
+        let u = t - 1f
+        1f + (c1 + 1f) * u * u * u + c1 * u * u
+
+    /// Every frame, with the work the swarm is round (None: no swarm) and, for a new swarm, how long its satellites
+    /// wait before they pop out. A new centre starts a new swarm, from where everything was drawn; going from one
+    /// centre to the next keeps the old one as the way back.
+    let update (scene: Scene) (focus: int option) (delay: float) =
+        let c = match focus with Some i when i >= 0 && i < scene.Bundle.Items.Count -> i | _ -> -1
+        // another wall: nothing of the last one's swarm carries over
+        if (match scene0 with Some s -> not (LanguagePrimitives.PhysicalEquality s scene) | None -> true) then
+            scene0 <- Some scene
+            centre <- -1
+            previous <- -1
+            satellites <- [||]
+            slots.Clear()
+            drawn.Clear()
+            from.Clear()
+            veilFrom <- 0f
+            progress <- 1f
+        if c <> centre then
+            veilFrom <- veil ()
+            // what is in the swarm now, or still on its way: from where it was drawn last (an item that reached home
+            // long ago starts from home again, wherever the wall has moved it since)
+            from.Clear()
+            for KeyValue(i, r) in drawn do
+                if slots.ContainsKey i || progress < 1f then from[i] <- r
+            drawn.Clear()
+            previous <- (if c >= 0 && centre >= 0 then centre else -1)
+            centre <- c
+            since <- DateTime.UtcNow
+            satellites <- (if c >= 0 then satellitesFor scene c else [||])
+            slots.Clear()
+            order.Clear()
+            satellites |> Array.iteri (fun k s -> order[s.Item] <- k)
+            popDelay <- max 0.0 delay
+            progress <- 0f
+        progress <- min 1f (float32 (elapsed () / gatherSeconds))
+
+    /// Where the satellites go this frame: a ring round the centre (its own rect `centreRect`), kept inside `free`
+    /// (the wall left of the side panel, or all of it); a satellite `satH` high (a card lower and wider). The centre
+    /// goes to the middle of the ring (where it hangs, unless the ring had to move inward), at least a little larger
+    /// than a satellite, a lifted work at its lifted size.
+    let layout (centreRect: SKRect) (free: SKRect) (satH: float32) (aspectOf: int -> float32) (isCardItem: int -> bool) =
+        slots.Clear()
+        let n = satellites.Length
+        if centre >= 0 && n > 0 then
+            // a card (an article, a stroming) shows its text fitted, as in the side panel: a little lower than a
+            // cover and half as wide again
+            let sizeOf i =
+                if isCardItem i then (let h = satH * 0.8f in h * 1.45f, h) else (satH * max 0.5f (min 1.6f (aspectOf i)), satH)
+            // the centre: at least a little larger than a satellite, a lifted work at its lifted size
+            let cw, ch =
+                let w0, h0 = sizeOf centre
+                if centreRect.Height > h0 * 1.25f then centreRect.Width, centreRect.Height else w0 * 1.25f, h0 * 1.25f
+            let sizes = satellites |> Array.map (fun s -> sizeOf s.Item)
+            let sw, sh = (sizes |> Array.map fst |> Array.max), (sizes |> Array.map snd |> Array.max)
+            // the ring: an ellipse through the corners of the centre's rect grown by half a satellite (and the word
+            // under it), so that no satellite covers the centre at any angle; as far as the free wall allows
+            let word, gap = 28f, 14f
+            let a, b = cw / 2f + sw / 2f + gap, ch / 2f + sh / 2f + word + gap
+            let rx = min (a * 1.414f) (free.Width / 2f - sw / 2f)
+            let ry = min (b * 1.414f) (free.Height / 2f - sh / 2f - word)
+            let clampTo (lo: float32) (hi: float32) (v: float32) = if lo > hi then (lo + hi) / 2f else max lo (min hi v)
+            let cx = clampTo (free.Left + rx + sw / 2f) (free.Right - rx - sw / 2f) centreRect.MidX
+            let cy = clampTo (free.Top + ry + sh / 2f) (free.Bottom - ry - sh / 2f - word) centreRect.MidY
+            for k in 0 .. n - 1 do
+                let angle = -Math.PI / 2.0 + 2.0 * Math.PI * float k / float n
+                let sx, sy = cx + rx * float32 (cos angle), cy + ry * float32 (sin angle)
+                let w, h = sizes[k]
+                slots[satellites[k].Item] <- SKRect(sx - w / 2f, sy - h / 2f, sx + w / 2f, sy + h / 2f)
+            slots[centre] <- SKRect(cx - cw / 2f, cy - ch / 2f, cx + cw / 2f, cy + ch / 2f)
+
+    /// Whether item `i` is drawn by the swarm (a satellite, or the centre), not where it hangs
+    let isPlaced (i: int) = centre >= 0 && slots.ContainsKey i
+
+    let private lerp (a: SKRect) (b: SKRect) (t: float32) =
+        SKRect(a.Left + (b.Left - a.Left) * t, a.Top + (b.Top - a.Top) * t, a.Right + (b.Right - a.Right) * t, a.Bottom + (b.Bottom - a.Bottom) * t)
+
+    /// The rect item `i` is drawn and hit at (`own`: where it hangs): the centre, or what carries over from the last
+    /// swarm, on its way from where it was to its slot; a new satellite popping out of the middle of the centre's
+    /// slot (hidden under the centre until it pops); an item the last swarm let go on its way home
+    let place (i: int) (own: SKRect) =
+        match slots.TryGetValue i with
+        | true, slot when centre >= 0 ->
+            let r =
+                match from.TryGetValue i with
+                | true, r0 -> lerp r0 slot (gathered ())
+                | _ when i = centre -> lerp own slot (gathered ())
+                | _ ->
+                    let c = match slots.TryGetValue centre with | true, cs -> cs | _ -> slot
+                    let seed = SKRect(c.MidX - slot.Width * 0.06f, c.MidY - slot.Height * 0.06f, c.MidX + slot.Width * 0.06f, c.MidY + slot.Height * 0.06f)
+                    lerp seed slot (backOut (popped i))
+            drawn[i] <- r
+            r
+        | _ ->
+            match from.TryGetValue i with
+            | true, r0 when progress < 1f ->
+                let r = lerp r0 own (gathered ())
+                drawn[i] <- r
+                r
+            | _ -> own
+
+    /// A piece of the press on a theme (receptie.json, via the importer's fields on a news item: thema, toon "-2".."2",
+    /// toon_door "model" or "hand", landelijk "ja", agenda "ja"): when, how it spoke (none for a listing or a piece
+    /// without a tone), from a national paper or not, its tone checked by hand or still the model's
+    type Press = { Item: int; Year: float32; Tone: int option; National: bool; ByHand: bool; Listing: bool }
+
+    let private fieldOf (item: CollectionKit.Core.CollectionItem) (key: string) =
+        match item.Fields.TryGetValue key with
+        | true, v when not (isNull v) -> v.Trim()
+        | _ -> ""
+
+    /// the theme of an item ("" for none)
+    let themeOf (scene: Scene) (i: int) = fieldOf scene.Bundle.Items[i] "thema"
+
+    let mutable private pressTheme = ""
+    let mutable private pressScene: Scene option = None
+    let mutable private press: Press[] = [||]
+    /// A day the papers only listed the theme's bands (pop agendas), as a year, and what says so: the albums whose
+    /// agenda_data names it ("1985-04-18;1985-04-25") and the news items marked agenda (a tip, Titus 28-11-2026)
+    type Listed = { At: float32; Sources: int[] }
+    /// the theme's listings, once per day, in order
+    let mutable private listings: Listed[] = [||]
+    let listed () = listings
+    /// where the press's dots were drawn this frame, for the tap (set by the renderer)
+    let private dots = Collections.Generic.List<int * SKRect>()
+    let setDots (drawnDots: (int * SKRect) seq) =
+        dots.Clear()
+        dots.AddRange drawnDots
+
+    /// The press on the centre's theme, in order of date; empty when the centre has no theme, or fewer than three
+    /// of its pieces have a tone (too little to show a course)
+    let pressFor (scene: Scene) =
+        let theme = if centre >= 0 then themeOf scene centre else ""
+        let otherWall = match pressScene with Some s -> not (LanguagePrimitives.PhysicalEquality s scene) | None -> true
+        if theme <> pressTheme || otherWall then
+            pressTheme <- theme
+            pressScene <- Some scene
+            let items = scene.Bundle.Items
+            press <-
+                if theme = "" then [||]
+                else
+                    [| for i in 0 .. items.Count - 1 do
+                         let it = items[i]
+                         if it.Kind = "news" && it.Date.HasValue && fieldOf it "thema" = theme then
+                             let tone =
+                                 match Int32.TryParse(fieldOf it "toon") with
+                                 | true, v when v >= -2 && v <= 2 -> Some v
+                                 | _ -> None
+                             yield { Item = i
+                                     Year = float32 it.Date.Value.Year + float32 (it.Date.Value.DayOfYear - 1) / 366f
+                                     Tone = tone
+                                     National = fieldOf it "landelijk" = "ja"
+                                     ByHand = fieldOf it "toon_door" = "hand"
+                                     Listing = fieldOf it "agenda" = "ja" } |]
+                    |> Array.sortBy (fun p -> p.Year)
+            let asYear (d: DateOnly) = float32 d.Year + float32 (d.DayOfYear - 1) / 366f
+            listings <-
+                if theme = "" then [||]
+                else
+                    [| for i in 0 .. items.Count - 1 do
+                         let it = items[i]
+                         if fieldOf it "thema" = theme then
+                             if it.Kind = "news" && it.Date.HasValue && fieldOf it "agenda" = "ja" then yield it.Date.Value, i
+                             for part in (fieldOf it "agenda_data").Split([| ';' |], StringSplitOptions.RemoveEmptyEntries) do
+                                 match DateOnly.TryParseExact(part.Trim(), "yyyy-MM-dd", Globalization.CultureInfo.InvariantCulture, Globalization.DateTimeStyles.None) with
+                                 | true, d -> yield d, i
+                                 | _ -> () |]
+                    |> Array.groupBy fst
+                    |> Array.sortBy fst
+                    |> Array.map (fun (d, sources) -> { At = asYear d; Sources = sources |> Array.map snd |> Array.distinct })
+        if (press |> Array.filter (fun p -> p.Tone.IsSome)).Length >= 3 then press else [||]
+
+    let mutable private ownKey: int * Scene option = (-1, None)
+    let private own = Collections.Generic.HashSet<int>()
+    /// the albums the centre's own press is about: the centre itself, or the albums its article is about
+    let private ownAlbums = Collections.Generic.HashSet<int>()
+    let mutable private ownMaker = ""
+
+    /// The press of the centre itself among its theme's: for an album the pieces about it or about its maker, for an
+    /// article itself and the pieces about the same albums or maker. A visitor who lifted First and Last and Always sees
+    /// the papers on The Sisters of Mercy bright in the band, and the rest of gothic dimmed behind them
+    let ownPress (scene: Scene) =
+        let stale =
+            fst ownKey <> centre
+            || (match snd ownKey with Some s -> not (LanguagePrimitives.PhysicalEquality s scene) | None -> true)
+        if stale then
+            ownKey <- (centre, Some scene)
+            own.Clear()
+            ownAlbums.Clear()
+            ownMaker <- ""
+            if centre >= 0 && centre < scene.Bundle.Items.Count then
+                let items = scene.Bundle.Items
+                let ids, incoming = linksOf scene
+                // what makes a piece the centre's: not "same-moment" (an event of its time) nor "same-year"
+                let bonds = [ "about"; "context-of"; "about-artist" ]
+                let albums =
+                    match items[centre].Kind with
+                    | "album" -> [ centre ]
+                    | "news" ->
+                        own.Add centre |> ignore
+                        [ for link in items[centre].Links do
+                            if List.contains link.Relation bonds then
+                                match ids.TryGetValue link.TargetId with
+                                | true, a when items[a].Kind = "album" -> yield a
+                                | _ -> () ]
+                    | _ -> []
+                for a in albums do
+                    ownAlbums.Add a |> ignore
+                    for n, r in incoming[a] do
+                        if List.contains r bonds && items[n].Kind = "news" then own.Add n |> ignore
+                match albums |> List.tryFind (fun a -> not (String.IsNullOrWhiteSpace items[a].Creator)) with
+                | Some a -> ownMaker <- items[a].Creator.Trim()
+                | None -> ()
+        own
+
+    /// whose the centre's own press is (the maker of its album), for the band's legend; "" for none
+    let ownMakerName () = ownMaker
+
+    /// Whether a day of the agendas is the centre's own, bright in the band like its pieces: its album's agenda_data
+    /// names it (an article's: the albums it is about), or one of its own pieces is the listing (a tip on its band)
+    let ownListed (scene: Scene) (day: Listed) =
+        let own = ownPress scene
+        day.Sources |> Array.exists (fun i -> own.Contains i || ownAlbums.Contains i)
+
+    /// The placed item under a point, the centre first (it is drawn last), then the satellites, then a dot of the press
+    /// (the last drawn first: the centre's own pieces lie on top)
+    let hit (rectOf: int -> SKRect) (px: float32, py: float32) =
+        if centre < 0 then None
+        elif (rectOf centre).Contains(px, py) then Some centre
+        else
+            match satellites |> Array.rev |> Array.tryFind (fun s -> (rectOf s.Item).Contains(px, py)) with
+            | Some s -> Some s.Item
+            | None -> dots |> Seq.rev |> Seq.tryFind (fun (_, r) -> r.Contains(px, py)) |> Option.map fst
+
 /// Screen rectangle of an item. Card kinds render as landscape text cards; everything else as a
 /// portrait cover with the item's real aspect ratio. depthScale (3D layouts) shrinks items with
 /// distance — pass [||] for 2D layouts. Sizes follow `Camera.sizeZoom` (√zoom anchored at
 /// `homeZoom`), not the camera zoom itself: positions spread 1:1, sizes half as fast, so
-/// zooming in opens space between overlapping items.
-let itemRect (cam: Camera) (homeZoom: float32) (baseSize: float32) (scene: Scene) (positions: float32[][])
-             (depthScale: float32[]) (i: int) =
+/// zooming in opens space between overlapping items. Where it hangs: `itemRectAt`; `itemRect` adds
+/// de dwaal, which draws (and hits) its satellites round the selected work.
+let itemRectAt (cam: Camera) (homeZoom: float32) (baseSize: float32) (scene: Scene) (positions: float32[][])
+               (depthScale: float32[]) (i: int) =
     let sx, sy = Camera.worldToScreen cam (positions[i][0], positions[i][1])
     let kind = scene.Bundle.Items[i].Kind
     let depth = if depthScale.Length > i then depthScale[i] else 1f
@@ -477,10 +1025,16 @@ let itemRect (cam: Camera) (homeZoom: float32) (baseSize: float32) (scene: Scene
             w, h
         else
             let h0 = baseSize * Camera.sizeZoom homeZoom cam * depth * (if kind = "news" then newsScale elif kind = "movement" then movementScale else albumScale)
-            let h = h0 * Spotlight.grow i * Lift.factor i h0 * Lens.factor sx * Wave.factor sx
+            let h = h0 * Spotlight.grow i * Lift.factor i h0 * Lens.factor sx * Wave.factor sx * Tour.grow i
             let w = if isCard kind then h * 1.7f else h * scene.Aspects[i]
             w, h
     SKRect(sx - w / 2f, sy - h / 2f, sx + w / 2f, sy + h / 2f)
+
+/// Where an item is drawn and hit: where it hangs (itemRectAt), or, for the satellites of de dwaal and a centre that
+/// moved, on its way to (or in) its place in the swarm
+let itemRect (cam: Camera) (homeZoom: float32) (baseSize: float32) (scene: Scene) (positions: float32[][])
+             (depthScale: float32[]) (i: int) =
+    Dwaal.place i (itemRectAt cam homeZoom baseSize scene positions depthScale i)
 
 /// An item's height on screen before the spotlight and the lift scale it: the lift's
 /// starting point
@@ -494,20 +1048,23 @@ let unliftedHeight (cam: Camera) (homeZoom: float32) (baseSize: float32) (scene:
 let hitTest (model: Model) (scene: Scene) (baseSize: float32) (positions: float32[][])
             (depthScale: float32[]) (visible: Collections.Generic.HashSet<int> option)
             (px: float32, py: float32) =
-    let shown i = match visible with Some set -> set.Contains i | None -> true
+    let shown i = scene.Bundle.Items[i].Kind <> "schakel" && (match visible with Some set -> set.Contains i | None -> true)
     let rectOf i = itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depthScale i
     // the item under a still finger keeps the finger while its rect holds the point (a neighbour
     // it pushes must not take it over); the lifted item is drawn on top of everything (shifted
-    // into the screen), so it is hit before the rest
-    match Lift.dwelling (), Lift.current () with
-    | Some(i, _), _ when i < positions.Length && (rectOf i).Contains(px, py) -> Some i
-    | _, Some i when i < positions.Length && (let r = rectOf i in let ox, oy = Lift.offset in r.Contains(px - ox, py - oy)) -> Some i
+    // into the screen), so it is hit before the rest. De dwaal's swarm lies over the wall: it is hit first of all.
+    match Dwaal.hit rectOf (px, py), Lift.dwelling (), Lift.current () with
+    | Some i, _, _ -> Some i
+    // the wall under de dwaal's veil is not for choosing: a tap there closes the swarm
+    | None, _, _ when Dwaal.active () -> None
+    | _, Some(i, _), _ when i < positions.Length && (rectOf i).Contains(px, py) -> Some i
+    | _, _, Some i when i < positions.Length && (let r = rectOf i in let ox, oy = Lift.offset in r.Contains(px - ox, py - oy)) -> Some i
     | _ ->
         let mutable hit = None
         let order = Scene.drawOrderFor scene model.LayoutName
         for k in order.Length - 1 .. -1 .. 0 do
             let i = order[k]
-            if hit.IsNone && shown i && (rectOf i).Contains(px, py) then
+            if hit.IsNone && shown i && Tour.hittable i && (rectOf i).Contains(px, py) then
                 hit <- Some i
         hit
 
@@ -883,8 +1440,35 @@ let private drawHeadline (canvas: SKCanvas) (rect: SKRect) (item: CollectionKit.
 
 /// `fit`: the card stands in for the picture in a panel (side panel, reading stage) and keeps
 /// its text inside `rect`; on the wall (`fit` = false) a title may run past its marker.
+/// A schakel (a person, a group, a place between the works; it hangs in de dwaal only, never on the wall): what it is,
+/// its name, its one checked line, in a frame of the accent colour
+let private drawSchakelCard (canvas: SKCanvas) (rect: SKRect) (item: CollectionKit.Core.CollectionItem) (alpha: byte) =
+    use edge = new SKPaint(Color = goldColor.WithAlpha alpha, IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 2f)
+    canvas.DrawRoundRect(rect, 6f, 6f, edge)
+    let soort =
+        match item.Fields.TryGetValue "soort" with
+        | true, s when not (String.IsNullOrWhiteSpace s) -> s.Trim().ToUpperInvariant()
+        | _ -> "SCHAKEL"
+    let pad = max 6f (rect.Height / 12f)
+    let column = rect.Width - 2f * pad
+    use kicker = new SKPaint(Color = goldColor.WithAlpha alpha, IsAntialias = true, FakeBoldText = true, TextSize = max 9f (rect.Height / 10f),
+                             Typeface = typefaceOf sansFamily SKFontStyle.Bold)
+    drawText canvas (soort, rect.Left + pad, rect.Top + pad + kicker.TextSize, kicker)
+    use name = new SKPaint(Color = paperColor.WithAlpha alpha, IsAntialias = true, FakeBoldText = true, TextSize = max 10f (rect.Height / 6f))
+    let mutable y = rect.Top + pad + kicker.TextSize + 4f + name.TextSize
+    for line in wrapText name item.Title column 2 do
+        drawText canvas (line, rect.Left + pad, y, name)
+        y <- y + name.TextSize * 1.12f
+    use body = new SKPaint(Color = paperDimColor.WithAlpha alpha, IsAntialias = true, TextSize = max 8f (name.TextSize * 0.6f))
+    let bodyLines = max 0 (int ((rect.Bottom - pad - y) / (body.TextSize * 1.2f)) + 1)
+    for line in wrapText body (match item.Summary with null -> "" | s -> s) column bodyLines do
+        drawText canvas (line, rect.Left + pad, y, body)
+        y <- y + body.TextSize * 1.2f
+
 let private drawCard (canvas: SKCanvas) (rect: SKRect) (item: CollectionKit.Core.CollectionItem) (alpha: byte) (fit: bool) =
-    if item.Kind = "news" && fit then
+    if item.Kind = "schakel" then
+        drawSchakelCard canvas rect item alpha
+    elif item.Kind = "news" && fit then
         drawNewsCard canvas rect item alpha true
     elif item.Kind = "news" && streams >= 0.5 then
         // in the visitor's lens the headline opens into the full clipping (detail with the distance)
@@ -1555,6 +2139,11 @@ let private hiddenFields =
           "geboren"; "gestorven"; "geboren_circa"; "zij"; "kijkt_naar"; "publicatiejaar"; "tag"; "bronbestand"
           "portal"; "portal_label"; "knip"; "pagina"; "rechten"; "belang"; "zones" ])
 
+/// Whether a story block leaves a field out: the fields above, and those that are for the renderer
+/// alone (the time axis "tijdas"), which Core keeps in one place because the search leaves them out too
+let isHiddenField (key: string) =
+    hiddenFields.Contains key || CollectionKit.Core.RendererHints.IsRendererOnly key
+
 let private drawStory (canvas: SKCanvas) (item: CollectionKit.Core.CollectionItem) (panel: SKRect)
                       (chromeAlpha: float32) (drawBackdrop: bool) (anchorTop: bool) =
     let a (baseAlpha: byte) = byte (chromeAlpha * float32 baseAlpha)
@@ -1567,7 +2156,7 @@ let private drawStory (canvas: SKCanvas) (item: CollectionKit.Core.CollectionIte
     // the lines it needs (the top clamp below sacrifices the backdrop margin, never the text)
     let fieldLines =
         [ for kv in item.Fields do
-            if not (hiddenFields.Contains kv.Key) && kv.Value <> "" then
+            if not (isHiddenField kv.Key) && kv.Value <> "" then
                 yield! wrapText metaPaint $"{kv.Key}: {kv.Value}" contentWidth 3 ]
     let descriptionLines = if item.Summary = "" then [] else wrapText bodyPaint item.Summary contentWidth 60
     let qr = qrFor item.Url
@@ -1624,14 +2213,15 @@ let private renderFullscreen (model: Model) (scene: Scene) (item: int) (withChro
     // The work itself: uniform fit, centred — nothing else competes with it
     if isCard info.Kind then
         // a news item with its printed page (overleg KB 12-11-2026): the page as an unreadable
-        // background with the card over it; an article free of rights readable in its own zones
-        // instead of the card. Without the background: the card with the page thumbnail beside it.
+        // background with the card over it and the page thumbnail beside the card (Titus 27-11-2026:
+        // background and thumbnail together); an article free of rights readable in its own zones
+        // instead of the card. Without the background: the card with the thumbnail beside it.
         let backdrop = if info.Kind = "news" && pageBackdrop >= 0.5 then Scene.backdropFor scene item else None
         let readable =
             match backdrop with
             | Some bd -> snd (drawNewsPage canvas scene item bd (SKRect(0f, 0f, (if withChrome then w - 416f else w), h)))
             | None -> false
-        let page = if info.Kind = "news" && backdrop.IsNone then scene.Thumbs[item] else None
+        let page = if info.Kind = "news" then scene.Thumbs[item] else None
         match readable with
         | true -> ()
         | false ->
@@ -1710,12 +2300,69 @@ let private renderFullscreen (model: Model) (scene: Scene) (item: int) (withChro
 
 // ── The cloud (curated opening set, a work's neighbourhood, or search hits) ──────────────────────
 
+/// An item's true-year x, where the bundle gives it (field "x_jaar"): in a baked hanging an item
+/// may have slid away from its year
+let private trueYearXOf (item: CollectionKit.Core.CollectionItem) =
+    match item.Fields.TryGetValue "x_jaar" with
+    | true, v ->
+        match Single.TryParse(v, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
+        | true, x -> Some x
+        | _ -> None
+    | _ -> None
+
+/// Read once per bundle (the items do not change underneath a running viewer), and let go with it
+let private axisPiecesOf = Runtime.CompilerServices.ConditionalWeakTable<CollectionKit.Core.CollectionBundle, TimeAxis.Pieces option>()
+
+/// The time axis of a time-pinned layout in pieces (TimeAxis). A bundle of the Tijdbeeld importer
+/// whose theme runs its axis in pieces states it on every item (field "tijdas"; Woord & beeld,
+/// thin before 1500), and then that is the axis. Without the field, or with one that is no axis
+/// (one line on stderr), the pieces are read back from the true-year x of every dated item and
+/// where a period band's first year stands (fields "van" and "x_van"). None = neither: the bundle
+/// does not give every dated item its true-year x, or the years lie on one straight line; such a
+/// wall keeps the straight fits it always had.
+let private axisPieces (scene: Scene) (layoutName: string) : TimeAxis.Pieces option =
+    if not (Scene.timePinned layoutName) then None
+    else
+        axisPiecesOf.GetValue(scene.Bundle, fun bundle ->
+            // the importer writes the same value on every item: the first one that has it says it
+            let stated =
+                bundle.Items
+                |> Seq.tryPick (fun item ->
+                    match item.Fields.TryGetValue "tijdas" with
+                    | true, text -> Some text
+                    | _ -> None)
+                |> Option.bind (fun text ->
+                    match TimeAxis.parse text with
+                    | Ok axis -> Some axis
+                    | Error why ->
+                        eprintfn $"tijdas \"{text}\" ignored ({why}): the time axis is read from the items' x_jaar"
+                        None)
+            match stated with
+            | Some axis -> Some axis
+            | None ->
+                let number (text: string) =
+                    match Double.TryParse(text, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
+                    | true, value -> Some value
+                    | _ -> None
+                let dated = bundle.Items |> Seq.filter (fun item -> item.Date.HasValue) |> Array.ofSeq
+                let pts = dated |> Array.choose (fun item -> trueYearXOf item |> Option.map (fun x -> float item.Date.Value.Year, float x))
+                let bandStarts =
+                    bundle.Items
+                    |> Seq.filter (fun item -> item.Kind = "period")
+                    |> Seq.choose (fun item ->
+                        match number (fieldOr item "van" ""), number (fieldOr item "x_van" "") with
+                        | Some year, Some x -> Some(year, x)
+                        | _ -> None)
+                    |> Array.ofSeq
+                if pts.Length = dated.Length then TimeAxis.pieces (Array.append pts bandStarts) else None)
+
 /// The year at a screen x on a time-pinned wall: read off the stream model's warped axis when
-/// there is one, else off a straight fit through the dated items
+/// there is one, off the wall's own axis when that runs in pieces, else off a straight fit
+/// through the dated items
 let yearAtScreenX (model: Model) (scene: Scene) (sx: float32) : int option =
     let wx = fst (Camera.screenToWorld model.Camera (sx, 0f))
-    match Scene.streamModelFor scene model.LayoutName with
-    | Some sm when sm.Years.Length > 1 ->
+    match Scene.streamModelFor scene model.LayoutName, axisPieces scene model.LayoutName with
+    | Some sm, _ when sm.Years.Length > 1 ->
         let n = sm.Years.Length
         if wx <= sm.XOfSample[0] then Some(int sm.Years[0])
         elif wx >= sm.XOfSample[n - 1] then Some(int sm.Years[n - 1])
@@ -1723,6 +2370,7 @@ let yearAtScreenX (model: Model) (scene: Scene) (sx: float32) : int option =
             let k = max 1 (sm.XOfSample |> Array.findIndex (fun x -> x >= wx))
             let t = (wx - sm.XOfSample[k - 1]) / max 1e-3f (sm.XOfSample[k] - sm.XOfSample[k - 1])
             Some(int (Math.Round(sm.Years[k - 1] + float t * (sm.Years[k] - sm.Years[k - 1]))))
+    | _, Some axis -> Some(int (Math.Round(TimeAxis.yearAt axis (float wx))))
     | _ ->
         let items = scene.Bundle.Items
         let positions = Scene.positionsFor scene model.LayoutName model.Stage
@@ -1737,6 +2385,105 @@ let yearAtScreenX (model: Model) (scene: Scene) (sx: float32) : int option =
             let b = (n * sxy - sxx * sy) / max 1e-6 (n * sx2 - sxx * sxx)   // year per world x
             let a = (sy - b * sxx) / n
             Some(int (Math.Round(a + b * float wx)))
+
+/// The least distance between the centres of two year labels on a time axis: a four-digit year in
+/// the 15 px type and a gap. Within one piece the label rhythm keeps them further apart (64 px for a
+/// label every 10 years, 65 for one every 50), but where two pieces meet it can bring a label this
+/// close to the last one of the other piece: on a bend at 1510 the years before it are labelled every
+/// 50 and those after it every 10, and 1500 and 1510 stand ten narrow years apart.
+let private minLabelSpacing = 48f
+
+/// A decade the time axis marks, as the cloud draws it
+type DecadeMark =
+    { Decade: int
+      /// where it stands on screen, in logical px
+      ScreenX: float32
+      /// how wide a decade is on screen there: the stream wall sizes its years to it
+      PxPerDecade: float32
+      /// whether it carries a year label and a grid line besides its tick
+      Labelled: bool }
+
+/// The decade markers of a time-pinned layout ("timeline") that lie on screen, more than 30 px in from
+/// either edge. A decade stands on the wall's own axis: the stream model's warped axis, else the axis
+/// in pieces (axisPieces), else a straight fit through the dated items (their true-year x where the
+/// bundle gives it). It carries a year every 10 years where a decade is 64 px wide on screen, every
+/// 50 from 13 px, else every 100, by the scale of its own piece. On the stream wall that is all;
+/// elsewhere a year that would stand closer than minLabelSpacing to the one before it is left out, so
+/// the years on either side of a bend never run into each other. That is decided along the whole
+/// axis, so no year comes or goes as the wall pans. None = no time axis: no timeline, a work in focus,
+/// or fewer than three dated items.
+let decadeMarks (model: Model) (scene: Scene) (positions: float32[][]) (width: int) : DecadeMark list option =
+    let items = scene.Bundle.Items
+    let focus = match model.Stage with Cloud focusItem -> focusItem | _ -> None
+    if not (model.LayoutName.Contains "timeline" && items.Count > 0 && focus.IsNone) then None
+    else
+        // x = a + b·year, fitted over the dated items (their true-year x when the bundle gives
+        // it, else their position) — steadier than per-decade medians, and it extends past the
+        // first and last item so the axis never ends mid-screen
+        let pts =
+            Seq.init items.Count id
+            |> Seq.filter (fun i -> items[i].Date.HasValue)
+            |> Seq.map (fun i ->
+                let fallback = positions[i][0]
+                float items[i].Date.Value.Year, float (defaultArg (trueYearXOf items[i]) fallback))
+            |> Array.ofSeq
+        if pts.Length < 3 then None
+        else
+            let a, b = TimeAxis.fit pts
+            let minYear = pts |> Array.map fst |> Array.min
+            let maxYear = pts |> Array.map fst |> Array.max
+            // an axis in pieces (Woord & beeld) has a scale of its own in every piece: a decade stands
+            // where its piece puts it, and the labels thin out where the years lie close together
+            let pieces = axisPieces scene model.LayoutName
+            let pxPerDecadeAt (decade: int) =
+                let unitsPerYear = match pieces with Some axis -> TimeAxis.unitsPerYear axis (float decade) | None -> b
+                abs (float32 unitsPerYear * 10f * model.Camera.Zoom)
+            let hasLanes = items[0].Fields.ContainsKey "laag"
+            // a lane wall may begin before its first item and go on after its last (Woord & beeld: period
+            // bands from 950 to 1975 around items from 975 to 1945): the decades cover the bands too
+            let bandYears =
+                [| if hasLanes then
+                     for item in items do
+                         if item.Kind = "period" then
+                             for key in [ "van"; "tot" ] do
+                                 match Double.TryParse(fieldOr item key "", Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
+                                 | true, year -> yield year
+                                 | _ -> () |]
+            let firstDecade, lastDecade = TimeAxis.decades minYear maxYear bandYears
+            // the stream wall's axis is warped (busy years take more room): read the decade's x
+            // off the stream model's axis instead of the straight fit
+            let axisX (decade: int) =
+                match Scene.streamModelFor scene model.LayoutName with
+                | Some sm when sm.Years.Length > 1 ->
+                    let y = float decade
+                    if y <= sm.Years[0] then sm.XOfSample[0] + float32 (y - sm.Years[0]) * (sm.XOfSample[1] - sm.XOfSample[0]) / float32 (sm.Years[1] - sm.Years[0])
+                    elif y >= sm.Years[sm.Years.Length - 1] then
+                        let n = sm.Years.Length
+                        sm.XOfSample[n - 1] + float32 (y - sm.Years[n - 1]) * (sm.XOfSample[n - 1] - sm.XOfSample[n - 2]) / float32 (sm.Years[n - 1] - sm.Years[n - 2])
+                    else
+                        let k = sm.Years |> Array.findIndex (fun sy -> sy >= y)
+                        sm.XOfSample[max 0 (k - 1)]
+                | _ ->
+                    match pieces with
+                    | Some axis -> float32 (TimeAxis.xOf axis (float decade))
+                    | None -> float32 (a + b * float decade)
+            // the stream wall's big years are sized to their decade and keep their distance by themselves
+            let spaced = hasLanes || streams < 0.5
+            let marks = ResizeArray<DecadeMark>()
+            let mutable lastLabelX = None
+            for decade in firstDecade .. 10 .. lastDecade do
+                let screenX, _ = Camera.worldToScreen model.Camera (axisX decade, 0f)
+                let pxPerDecade = pxPerDecadeAt decade
+                let labelStep = if pxPerDecade >= 64f then 10 elif pxPerDecade >= 13f then 50 else 100
+                let roomy =
+                    match lastLabelX with
+                    | Some x when spaced -> abs (screenX - x) >= minLabelSpacing
+                    | _ -> true
+                let labelled = decade % labelStep = 0 && roomy
+                if labelled then lastLabelX <- Some screenX
+                if screenX > 30f && screenX < float32 width - 30f then
+                    marks.Add { Decade = decade; ScreenX = screenX; PxPerDecade = pxPerDecade; Labelled = labelled }
+            Some(List.ofSeq marks)
 
 /// The light column: the visitor's shadow on the wall - a warm, person-wide column where they
 /// stand, taller and brighter as they come closer, leaning into their walk, with a head at eye
@@ -1962,19 +2709,41 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
     // the lifted item shows whatever the thinning says (it was chosen, and the wall may zoom
     // under it); a lifted card is drawn as its panel only - its small-card text at the big
     // size would bleed out around the panel
-    let shown i = lifted = Some i || (match visible with Some set -> set.Contains i | None -> true)
+    // what de dwaal draws in its swarm is drawn there only, not also where it hangs
+    // a schakel (a person, a group between the works) hangs in de dwaal only, never on the wall
+    let shown i =
+        not (Dwaal.isPlaced i) && items[i].Kind <> "schakel"
+        && (lifted = Some i || (match visible with Some set -> set.Contains i | None -> true))
     let liftedCard i = lifted = Some i && isCard items[i].Kind
     let focus = match model.Stage with Cloud focusItem -> focusItem | _ -> None
     // A bundle with lanes (Tijdbeeld: field "laag") hangs everything around a time axis at y = 0
     let hasLanes = items.Count > 0 && items[0].Fields.ContainsKey "laag"
+    // De dwaal: on a time-pinned wall of the swarm journey, what is related to the selected work gathers round it:
+    // the work in the side panel (in the wall left of the panel), or the work a visitor lifted (the kiosk, all the wall)
+    let dwaalFocus = match focus with Some i -> Some i | None -> Lift.chosen ()
+    // a lifted work sends its echo rings out first (Titus 27-11-2026: "wel tonen, daarna de zwerm laten verschijnen"):
+    // the satellites pop out once the first ring is half way
+    let dwaalDelay =
+        match dwaalFocus with
+        | Some i when lifted = Some i && echo >= 0.5 -> min 1.0 (echoLife * 0.5)
+        | _ -> 0.12
+    Dwaal.update scene (if Dwaal.enabled && model.Swarm && not hasLanes && Scene.timePinned model.LayoutName then dwaalFocus else None) dwaalDelay
+    // the press on the centre's theme (Gothic: first scorned in the big papers, later praised, Titus 27-11-2026) gets a
+    // band along the bottom of the free wall; the swarm keeps above it
+    let dwaalPress = if Dwaal.active () then Dwaal.pressFor scene else [||]
+    let dwaalFree =
+        let f =
+            if focus.IsSome then SKRect(24f, 70f, float32 width - 520f - 24f, float32 height - 36f)
+            else SKRect(24f, 24f, float32 width - 24f, float32 height - 36f)
+        if dwaalPress.Length > 0 then SKRect(f.Left, f.Top, f.Right, f.Bottom - 162f) else f
+    // at most 1560 wide: on a kiosk the Fonos mark keeps its corner
+    let dwaalBand = SKRect(dwaalFree.Left, dwaalFree.Bottom + 12f, min dwaalFree.Right (dwaalFree.Left + 1560f), dwaalFree.Bottom + 162f)
+    if Dwaal.active () then
+        let c = Dwaal.centreItem ()
+        Dwaal.layout (itemRectAt model.Camera model.HomeCamera.Zoom baseSize scene positions depthScale c) dwaalFree
+                     (float32 height * 0.13f) (fun i -> scene.Aspects[i]) (fun i -> isCard items[i].Kind)
     let axisY = snd (Camera.worldToScreen model.Camera (0f, 0f))
-    let trueYearX (i: int) =
-        match items[i].Fields.TryGetValue "x_jaar" with
-        | true, v ->
-            match Single.TryParse(v, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
-            | true, x -> Some x
-            | _ -> None
-        | _ -> None
+    let trueYearX (i: int) = trueYearXOf items[i]
     // A lane wall with thread chips has a band along the top: the chips, and the name of the period
     // over the view (drawn with the chips, below)
     let chipBand = hasLanes && focus.IsNone && not model.ShowHelp && not (threadsOf scene).IsEmpty
@@ -2028,14 +2797,18 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
     let mutable shownCount = 0
     /// Draws when the rect intersects the viewport; returns whether it did (for the count).
     let drawItem (i: int) (alpha: byte) =
+        // the tour (Tour.fs): only its stream shows, and what comes back as a visitor comes closer
+        let alpha = if Tour.active then byte (float32 alpha * Tour.alpha i) else alpha
         let rect = itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depthScale i
-        if rect.Right > 0f && rect.Bottom > 0f && rect.Left < float32 width && rect.Top < float32 height then
+        if alpha > 0uy && rect.Right > 0f && rect.Bottom > 0f && rect.Left < float32 width && rect.Top < float32 height then
             let item = items[i]
             // depth in the wave: while the lens is up the wall outside it dims a little, and what
             // is inside brightens (below, after the item is drawn)
             let lensT = min 1f (max 0f ((Lens.factor rect.MidX - 1f) / max 0.01f (float32 lensGrow - 1f)))
             let depth = Presence.strength ()
-            let alpha = if depth > 0.001f then byte (float32 alpha * (1f - float32 depthDim * depth * (1f - lensT))) else alpha
+            // (what the visitor saw during the tour does not dim: Tour.kept)
+            let seen = min 1f (Tour.keptOf i * 2f)
+            let alpha = if depth > 0.001f then byte (float32 alpha * (1f - float32 depthDim * depth * (1f - lensT) * (1f - seen))) else alpha
             let year = if item.Date.HasValue then string item.Date.Value.Year else ""
             match item.Kind with
             | "news" | "movement" -> drawCard canvas rect item alpha false
@@ -2142,8 +2915,9 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
                             if d < 1f then 1f - d * d else 0f))
                 if scores.Length = 0 || Array.max scores <= 0f then -1, 0f
                 else Array.findIndex (fun v -> v = Array.max scores) scores, float32 streamFocusLift * s
-        let liftFor r = if r = focusRun then 1f + focusLift else 1f
-        bandLift <- (fun r -> 1f + 0.5f * (liftFor r - 1f))
+        // the tour lights its own stream and dims the others (Tour.streamLight; 1 without the tour)
+        let liftFor r = (if r = focusRun then 1f + focusLift else 1f) * Tour.streamLight r
+        bandLift <- (fun r -> let l = liftFor r in if l < 1f then l else 1f + 0.5f * (l - 1f))
         let threadPaths =
             [| for r in 0 .. sm.Runs.Length - 1 do
                 let pts = members[r] |> Seq.map (fun i -> toScreen (positions[i][0]) (positions[i][1])) |> Seq.sortBy fst |> Array.ofSeq
@@ -2191,7 +2965,7 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
                 let neon = liftOf sm.Runs[r].Line
                 let mix (c: byte) (share: int) = byte (int c + (255 - int c) * share / 10)
                 let core = SKColor(mix neon.Red 8, mix neon.Green 8, mix neon.Blue 8)
-                use filament = new SKPaint(Color = core.WithAlpha(a 1.0), IsAntialias = true,
+                use filament = new SKPaint(Color = core.WithAlpha(a (min 1.0 (float (Tour.streamLight r)))), IsAntialias = true,
                                            Style = SKPaintStyle.Stroke, StrokeWidth = w, StrokeCap = SKStrokeCap.Round)
                 canvas.DrawPath(path, filament)
                 path.Dispose()
@@ -2209,6 +2983,9 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
                 let t, b = sm.Edges[r][widest]
                 if (b - t) * z > label.TextSize * 2.5f then
                     let px, py = toScreen (sm.XOfSample[widest]) t
+                    // the tour's stream has its name large (below): its small one gives way
+                    let named = if r = Tour.run then 1f - Tour.titleAlpha () else 1f
+                    label.Color <- paperColor.WithAlpha(byte (min 255f (120f * Tour.streamLight r * named)))
                     if px > 0f && px < float32 width then drawText canvas (run.Line.ToUpperInvariant(), px, py + label.TextSize * 1.3f, label)
     | _ -> ()
     let streamsMs = streamsWatch.Elapsed.TotalMilliseconds
@@ -2251,6 +3028,13 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
             |> Option.map (fun i -> let r = itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depthScale i in $"onscreen {i} ({r.MidX:F0},{r.MidY:F0})")
             |> Option.defaultValue "onscreen -"
         eprintfn $"frame: {sinceLast:F0} ms since last, {width}x{height}, {liftState}, {onscreen}, presence x {Presence.x:F0} near {Presence.near:F2} joy {Presence.joystick:F2} glass {Presence.glass:F2} lvl {Presence.level:F2} invite {Presence.inviteSince:F0} gest {Presence.gestured} year {Presence.year}, streams {streamsMs:F1} ms ({debugParts}) | cam zoom {model.Camera.Zoom:F4} off ({model.Camera.OffsetX:F0},{model.Camera.OffsetY:F0}) home {model.HomeCamera.Zoom:F4} | positions {positions.Length} first {p0} rect0 {r0} | visible {visibleCount} | baseSize {baseSize:F1} | streams {(Scene.streamModelFor scene model.LayoutName).IsSome}"
+        // de dwaal: where its centre and satellites are, for a test to aim at
+        if Dwaal.active () then
+            let at i =
+                let r = itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depthScale i
+                sprintf "%d (%.0f,%.0f)" i r.MidX r.MidY
+            let sats = Dwaal.current () |> Array.map (fun s -> sprintf "%s:%s" (s.Why.Replace(' ', '_')) (at s.Item)) |> String.concat " | "
+            eprintfn "dwaal: centre %s, gathered %.2f, veil %.2f, sats %s" (at (Dwaal.centreItem ())) (Dwaal.gathered ()) (Dwaal.veil ()) sats
     if joystickMode >= 0.5 then drawPresenceColumn canvas width height
     // Base pass: everything in place… (only this pass counts — the spotlight pass redraws).
     // On a lane wall a thread/search dims the rest instead of hiding it: the wall stays whole
@@ -2352,9 +3136,10 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
                 else
                     let r = itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depthScale i
                     min 1f (max 0f ((Lens.factor r.MidX - 1f) / max 0.01f (float32 lensGrow - 1f)))
-            if t > 0.05f then inLens.Add(struct (i, t))
+            if Tour.front i then inLens.Add(struct (i, 1f + Tour.grow i))
+            elif t > 0.05f then inLens.Add(struct (i, t))
             elif drawItem i 255uy then shownCount <- shownCount + 1
-        elif dimOthers then drawItem i 48uy |> ignore
+        elif dimOthers && not (Dwaal.isPlaced i) then drawItem i 48uy |> ignore
     for struct (i, _) in inLens |> Seq.sortBy (fun struct (_, t) -> t) do
         if drawItem i 255uy then shownCount <- shownCount + 1
     // …and the thread itself: a dashed gold line through the hits, in order of time
@@ -2385,6 +3170,17 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
                 if overlay >= 0.5 && not (isCard items[i].Kind) then
                     let rect = itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depthScale i
                     drawOverlayEdges canvas rect items[i] (float32 overlayStrength * weight)
+    // …what the visitor saw during the tour (Tour.kept): on top again, over the risers, with a
+    // thin edge, so it can be found again as the wall fills in around it
+    if Tour.active && Tour.kept.Count > 0 then
+        use keptEdge = new SKPaint(IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 2f)
+        for KeyValue(i, k) in Tour.kept |> Seq.sortBy (fun kv -> Tour.grow kv.Key) do
+            if i < items.Count && shown i && k > 0.02f && not (liftedCard i) then
+                drawItem i 255uy |> ignore
+                if tourKeepEdge > 0.0 then
+                    let rect = itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depthScale i
+                    keptEdge.Color <- goldColor.WithAlpha(byte (255f * float32 tourKeepEdge * min 1f (k * 2f) * Tour.alpha i))
+                    canvas.DrawRect(rect, keptEdge)
     // …the guide's rings: the important items in the visitor's lens, lit the way a dwell lights
     // them, so the wall shows what selecting means before anything is touched
     for (i, p) in Guide.rings do
@@ -2438,11 +3234,12 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
                                                Style = SKPaintStyle.Stroke, StrokeWidth = max 1f (size * 0.004f))
                         canvas.DrawRect(ring, edge)
     // …and the lifted item on top of all: the cover again at its lifted size with the text
-    // over it, or a card's text on its panel
-    match lifted with
-    | Some i when i < items.Count ->
-        let rect = Lift.panelRect (itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depthScale i) width height
-        drawSelectionEcho rect (Lift.age ())
+    // over it, or a card's text on its panel (under de dwaal's veil: after the swarm, below)
+    let liftedRect (i: int) = Lift.panelRect (itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depthScale i) width height
+    /// the lifted item; its echo rings with it, unless de dwaal drew them already (on its veil, under the swarm)
+    let drawLiftedItem (i: int) (withEcho: bool) =
+        let rect = liftedRect i
+        if withEcho then drawSelectionEcho rect (Lift.age ())
         let mutable pictured = false
         if not (isCard items[i].Kind) then
             // the cover again, at the panel's place
@@ -2460,6 +3257,8 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
             let pad = max 8f (rect.Height / 16f)
             drawPageThumb canvas bitmap (SKRect(rect.Right - pad - thumbW, rect.Top + pad, rect.Right - pad, rect.Top + pad + thumbH)) 255uy |> ignore
         | _ -> ()
+    match lifted with
+    | Some i when i < items.Count && not (Dwaal.shown ()) -> drawLiftedItem i true
     | _ -> ()
     if joystickMode >= 0.5 then
         drawPresenceHead canvas width height
@@ -2468,75 +3267,225 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
     if debug then eprintfn $"passes: visible {tVisible:F1} ms, base {tBase:F1} ms ({shownCount} drawn), risers {tp.Elapsed.TotalMilliseconds:F1} ms ({risers})"
 
     // ── Decade markers along the x-axis of time-pinned layouts ("timeline"): faint vertical
-    //    gridlines with the year at the bottom, derived from the items themselves (median x
-    //    per decade) so no layout-provider contract is needed ─────────────────────────────────
-    if model.LayoutName.Contains "timeline" && items.Count > 0 && focus.IsNone then
-        // x = a + b·year, fitted over the dated items (their true-year x when the bundle gives
-        // it, else their position) — steadier than per-decade medians, and it extends past the
-        // first and last item so the axis never ends mid-screen
-        let pts =
-            Seq.init items.Count id
-            |> Seq.filter (fun i -> items[i].Date.HasValue)
-            |> Seq.map (fun i ->
-                let fallback = positions[i][0]
-                float items[i].Date.Value.Year, float (defaultArg (trueYearX i) fallback))
-            |> Array.ofSeq
-        if pts.Length >= 3 then
-            let n = float pts.Length
-            let sx = pts |> Array.sumBy fst
-            let sy = pts |> Array.sumBy snd
-            let sxx = pts |> Array.sumBy (fun (x, _) -> x * x)
-            let sxy = pts |> Array.sumBy (fun (x, y) -> x * y)
-            let b = (n * sxy - sx * sy) / (n * sxx - sx * sx)
-            let a = (sy - b * sx) / n
-            let minYear = pts |> Array.map fst |> Array.min
-            let maxYear = pts |> Array.map fst |> Array.max
-            let pxPerDecade = abs (float32 b * 10f * model.Camera.Zoom)
-            let labelStep = if pxPerDecade >= 64f then 10 elif pxPerDecade >= 13f then 50 else 100
-            use gridPaint = new SKPaint(Color = dimTextColor.WithAlpha 36uy, StrokeWidth = 1f)
-            use tickPaint = new SKPaint(Color = goldColor.WithAlpha 140uy, StrokeWidth = 1f)
-            use yearPaint = new SKPaint(Color = dimTextColor, TextSize = 15f, IsAntialias = true,
-                                        TextAlign = SKTextAlign.Center,
-                                        Typeface = (typefaceOf serifFamily SKFontStyle.Normal))
+    //    gridlines with the year at the bottom, on the axis the wall's own items give
+    //    (decadeMarks), so no layout-provider contract is needed ─────────────────────────────────
+    match decadeMarks model scene positions width with
+    | Some marks ->
+        use gridPaint = new SKPaint(Color = dimTextColor.WithAlpha 36uy, StrokeWidth = 1f)
+        use tickPaint = new SKPaint(Color = goldColor.WithAlpha 140uy, StrokeWidth = 1f)
+        use yearPaint = new SKPaint(Color = dimTextColor, TextSize = 15f, IsAntialias = true,
+                                    TextAlign = SKTextAlign.Center,
+                                    Typeface = (typefaceOf serifFamily SKFontStyle.Normal))
+        if hasLanes then
+            use axis = new SKPaint(Color = goldColor.WithAlpha 200uy, StrokeWidth = 2f)
+            canvas.DrawLine(0f, axisY, float32 width, axisY, axis)
+        for mark in marks do
+            let decade, screenX = mark.Decade, mark.ScreenX
             if hasLanes then
-                use axis = new SKPaint(Color = goldColor.WithAlpha 200uy, StrokeWidth = 2f)
-                canvas.DrawLine(0f, axisY, float32 width, axisY, axis)
-            let firstDecade = int (floor (minYear / 10.0)) * 10 - 10
-            let lastDecade = int (ceil (maxYear / 10.0)) * 10 + 10
-            // the stream wall's axis is warped (busy years take more room): read the decade's x
-            // off the stream model's axis instead of the straight fit
-            let axisX (decade: int) =
-                match Scene.streamModelFor scene model.LayoutName with
-                | Some sm when sm.Years.Length > 1 ->
-                    let y = float decade
-                    if y <= sm.Years[0] then sm.XOfSample[0] + float32 (y - sm.Years[0]) * (sm.XOfSample[1] - sm.XOfSample[0]) / float32 (sm.Years[1] - sm.Years[0])
-                    elif y >= sm.Years[sm.Years.Length - 1] then
-                        let n = sm.Years.Length
-                        sm.XOfSample[n - 1] + float32 (y - sm.Years[n - 1]) * (sm.XOfSample[n - 1] - sm.XOfSample[n - 2]) / float32 (sm.Years[n - 1] - sm.Years[n - 2])
-                    else
-                        let k = sm.Years |> Array.findIndex (fun sy -> sy >= y)
-                        sm.XOfSample[max 0 (k - 1)]
-                | _ -> float32 (a + b * float decade)
-            for decade in firstDecade .. 10 .. lastDecade do
-                let screenX, _ = Camera.worldToScreen model.Camera (axisX decade, 0f)
-                if screenX > 30f && screenX < float32 width - 30f then
-                    if hasLanes then
-                        canvas.DrawLine(screenX, axisY - 5f, screenX, axisY + 5f, tickPaint)
-                        if decade % labelStep = 0 then
-                            canvas.DrawLine(screenX, 0f, screenX, axisY - 6f, gridPaint)
-                            drawText canvas (string decade, screenX, axisY + 24f, yearPaint)
-                    elif decade % labelStep = 0 && streams >= 0.5 then
-                        // the stream wall: the year large at the top, the gridline from there down
-                        use bigYear = new SKPaint(Color = paperColor.WithAlpha 230uy, TextSize = max 22f (float32 height * 0.04f), IsAntialias = true,
-                                                  FakeBoldText = true, TextAlign = SKTextAlign.Left, Typeface = (typefaceOf serifFamily SKFontStyle.Normal))
-                        // the house style's digits are square tiles, four of them a decade wide: sized to the decade spacing
-                        let digitSize = min (bigYear.TextSize * 0.8f) (pxPerDecade / 7.5f)
-                        if not (drawDigits canvas (string decade) (screenX + 10f) (digitSize + 16f) digitSize SKTextAlign.Left 230uy) then
-                            drawText canvas (string decade, screenX + 10f, bigYear.TextSize + 8f, bigYear)
-                        canvas.DrawLine(screenX, bigYear.TextSize + 18f, screenX, float32 height, gridPaint)
-                    elif decade % labelStep = 0 then
-                        canvas.DrawLine(screenX, 0f, screenX, float32 height - 34f, gridPaint)
-                        drawText canvas (string decade, screenX, float32 height - 40f, yearPaint)
+                canvas.DrawLine(screenX, axisY - 5f, screenX, axisY + 5f, tickPaint)
+                if mark.Labelled then
+                    canvas.DrawLine(screenX, 0f, screenX, axisY - 6f, gridPaint)
+                    drawText canvas (string decade, screenX, axisY + 24f, yearPaint)
+            elif mark.Labelled && streams >= 0.5 then
+                // the stream wall: the year large at the top, the gridline from there down
+                use bigYear = new SKPaint(Color = paperColor.WithAlpha 230uy, TextSize = max 22f (float32 height * 0.04f), IsAntialias = true,
+                                          FakeBoldText = true, TextAlign = SKTextAlign.Left, Typeface = (typefaceOf serifFamily SKFontStyle.Normal))
+                // the house style's digits are square tiles, four of them a decade wide: sized to the decade spacing
+                let digitSize = min (bigYear.TextSize * 0.8f) (mark.PxPerDecade / 7.5f)
+                if not (drawDigits canvas (string decade) (screenX + 10f) (digitSize + 16f) digitSize SKTextAlign.Left 230uy) then
+                    drawText canvas (string decade, screenX + 10f, bigYear.TextSize + 8f, bigYear)
+                canvas.DrawLine(screenX, bigYear.TextSize + 18f, screenX, float32 height, gridPaint)
+            elif mark.Labelled then
+                canvas.DrawLine(screenX, 0f, screenX, float32 height - 34f, gridPaint)
+                drawText canvas (string decade, screenX, float32 height - 40f, yearPaint)
+    | None -> ()
+
+    // ── De dwaal: what is related to the selected work, gathered round it, each with its word for why. The wall
+    //    steps back under a veil; a thread from the centre to each satellite (gold for the bundle's own links, pale
+    //    for a likeness); the satellites; their words; the centre on top, ringed (a lifted work as the lift draws
+    //    it). A lifted work's echo rings go out over the veil first, and then the satellites pop out of it, each
+    //    with its thread and its word. A tap on a satellite wanders on. ─
+    if Dwaal.shown () then
+        use veil = new SKPaint(Color = backgroundColor.WithAlpha(byte (185f * Dwaal.veil ())))
+        canvas.DrawRect(SKRect(0f, 0f, float32 width, float32 height), veil)
+        match lifted with
+        | Some i when i < items.Count -> drawSelectionEcho (liftedRect i) (Lift.age ())
+        | _ -> ()
+    Dwaal.setDots []
+    if Dwaal.active () && dwaalPress.Length > 0 then
+        // ── the press on the theme: a dot per piece over the years, above the line where it praised, below where it
+        //    scorned (2 steps each way), larger for a national paper, open where the tone is the model's estimate and
+        //    not a person's (no review round follows; Titus, 30-11-2026). The pieces of the centre itself (its album,
+        //    its maker) bright with their own course, the rest of the theme dimmed with its course behind them; under
+        //    it the pop agendas, a tick per day, the centre's own bright too. A stroming of the theme has no own pieces:
+        //    it shows the theme's whole band ──
+        let t = Dwaal.gathered ()
+        let band = dwaalBand
+        use bandPlate = new SKPaint(Color = panelColor.WithAlpha(byte (225f * t)), IsAntialias = true)
+        canvas.DrawRoundRect(band, 8f, 8f, bandPlate)
+        let theme = (Dwaal.themeOf scene (Dwaal.centreItem ())).ToUpperInvariant()
+        let own = Dwaal.ownPress scene
+        let toned (p: Dwaal.Press) = p.Tone.IsSome && not p.Listing
+        // the agendas' days, each with whether it is the centre's own (its album's dates, a tip on its band)
+        let ticks = Dwaal.listed () |> Array.map (fun day -> day.At, Dwaal.ownListed scene day)
+        let hasOwn = dwaalPress |> Array.exists (fun p -> toned p && own.Contains p.Item) || ticks |> Array.exists snd
+        use labelPaint = new SKPaint(Color = paperColor.WithAlpha(byte (235f * t)), IsAntialias = true, TextSize = 13f, FakeBoldText = true,
+                                     Typeface = typefaceOf sansFamily SKFontStyle.Bold)
+        drawText canvas ("DE KRANTEN", band.Left + 16f, band.Top + 28f, labelPaint)
+        drawText canvas ("OVER " + theme, band.Left + 16f, band.Top + 46f, labelPaint)
+        use smallPaint = new SKPaint(Color = dimTextColor.WithAlpha(byte (230f * t)), IsAntialias = true, TextSize = 11f,
+                                     Typeface = typefaceOf sansFamily SKFontStyle.Normal)
+        let maker =
+            let s = Dwaal.ownMakerName ()
+            if s.Length > 26 then s.Substring(0, 25).TrimEnd() + "…" else s
+        let legend =
+            [ if hasOwn && maker <> "" then yield "fel: over " + maker
+              if dwaalPress |> Array.exists (fun p -> toned p && not p.ByHand) then yield "open: schatting van het model" ]
+        legend |> List.iteri (fun k line -> drawText canvas (line, band.Left + 16f, band.Top + 76f + 16f * float32 k, smallPaint))
+        let left, right = band.Left + 250f, band.Right - 24f
+        let years = Array.append (dwaalPress |> Array.map (fun p -> p.Year)) (ticks |> Array.map fst)
+        let y0 = floor (Array.min years)
+        let y1 = max (y0 + 10f) (ceil (Array.max years))
+        let xOf (y: float32) = left + (right - left) * (y - y0) / (y1 - y0)
+        // two tone steps above the line, two below; under them the agendas, then the years
+        let mid = band.Top + 62f
+        let step = 20f
+        let rug = mid + 2f * step + 16f
+        use axisPaint = new SKPaint(Color = dimTextColor.WithAlpha(byte (160f * t)), StrokeWidth = 1f, IsAntialias = true)
+        canvas.DrawLine(left, mid, right, mid, axisPaint)
+        use rowPaint = new SKPaint(Color = dimTextColor.WithAlpha(byte (230f * t)), IsAntialias = true, TextSize = 11f, TextAlign = SKTextAlign.Right,
+                                   Typeface = typefaceOf sansFamily SKFontStyle.Normal)
+        drawText canvas ("lovend", left - 12f, mid - 2f * step + 4f, rowPaint)
+        drawText canvas ("afkeurend", left - 12f, mid + 2f * step + 4f, rowPaint)
+        use yearPaint = new SKPaint(Color = dimTextColor.WithAlpha(byte (230f * t)), IsAntialias = true, TextSize = 11f, TextAlign = SKTextAlign.Center,
+                                    Typeface = typefaceOf sansFamily SKFontStyle.Normal)
+        for y in int y0 .. int y1 do
+            if y % 5 = 0 then
+                let x = xOf (float32 y)
+                canvas.DrawLine(x, mid - 3f, x, mid + 3f, axisPaint)
+                drawText canvas (string y, x, band.Bottom - 8f, yearPaint)
+        if ticks.Length > 0 then
+            drawText canvas ("agenda", left - 12f, rug + 4f, rowPaint)
+            // as the dots: the centre's own days bright and a little longer, over the theme's dimmed
+            use tickPaint = new SKPaint(IsAntialias = true)
+            let tick (y: float32) (alpha: float32) (width: float32) (half: float32) =
+                tickPaint.Color <- paperColor.WithAlpha(byte (alpha * t))
+                tickPaint.StrokeWidth <- width
+                let x = xOf y
+                canvas.DrawLine(x, rug - half, x, rug + half, tickPaint)
+            for y, mine in ticks do if not mine then tick y (if hasOwn then 70f else 110f) 1.2f 4f
+            for y, mine in ticks do if mine then tick y 235f 1.6f 5f
+        // a course: the mean tone of each year with toned pieces; over two or more silent years it breaks off (the
+        // papers said nothing then, and a line would say they did)
+        let drawCourse (pieces: Dwaal.Press[]) (alpha: float32) (width: float32) =
+            let course =
+                pieces
+                |> Array.filter toned
+                |> Array.map (fun p -> int p.Year, float32 p.Tone.Value)
+                |> Array.groupBy fst
+                |> Array.map (fun (y, vs) -> float32 y + 0.5f, (vs |> Array.averageBy snd))
+                |> Array.sortBy fst
+            if course.Length >= 2 then
+                use coursePaint = new SKPaint(Color = goldColor.WithAlpha(byte (alpha * t)), StrokeWidth = width, IsAntialias = true,
+                                              Style = SKPaintStyle.Stroke, StrokeJoin = SKStrokeJoin.Round)
+                use path = new SKPath()
+                course |> Array.iteri (fun k (y, v) ->
+                    let x, yy = xOf y, mid - v * step
+                    if k = 0 || y - fst course[k - 1] > 2.5f then path.MoveTo(x, yy) else path.LineTo(x, yy))
+                canvas.DrawPath(path, coursePaint)
+        if hasOwn then
+            drawCourse dwaalPress 70f 1.5f
+            drawCourse (dwaalPress |> Array.filter (fun p -> own.Contains p.Item)) 235f 2.5f
+        else drawCourse dwaalPress 150f 2f
+        // where each dot goes, in order of date: a dot that would cover another of its row steps aside, right and left
+        // in turn, so the date stays the middle of a cluster (four reviews of one evening sit side by side); rings may
+        // overlap a little, like links of a chain: still to count, and a cluster keeps close to its date
+        let rows = Collections.Generic.Dictionary<int, Collections.Generic.List<float32 * float32>>()
+        let placed =
+            [| for p in dwaalPress do
+                 if toned p then
+                     let v = p.Tone.Value
+                     let r = if p.National then 5.5f else 3.5f
+                     let row =
+                         match rows.TryGetValue v with
+                         | true, l -> l
+                         | _ ->
+                             let l = Collections.Generic.List<float32 * float32>()
+                             rows[v] <- l
+                             l
+                     let x0 = xOf p.Year
+                     let free (x: float32) =
+                         x >= left - 4f && x <= right + 4f && row |> Seq.forall (fun (px, pr) -> abs (x - px) >= max r pr + 3f)
+                     let x =
+                         seq { yield x0
+                               for k in 1 .. 40 do
+                                   yield x0 + 3f * float32 k
+                                   yield x0 - 3f * float32 k }
+                         |> Seq.tryFind free
+                         |> Option.defaultValue x0
+                     row.Add((x, r))
+                     yield p, x, mid - float32 v * step, r |]
+        use dot = new SKPaint(IsAntialias = true, StrokeWidth = 1.6f)
+        let drawn = Collections.Generic.List<int * SKRect>()
+        let drawDot (p: Dwaal.Press, x: float32, y: float32, r: float32) (alpha: float32) =
+            let v = p.Tone.Value
+            dot.Color <- (if v > 0 then goldColor elif v < 0 then paperDimColor else paperColor).WithAlpha(byte (alpha * t))
+            dot.Style <- (if p.ByHand then SKPaintStyle.Fill else SKPaintStyle.Stroke)
+            canvas.DrawCircle(x, y, r, dot)
+            if p.Item = Dwaal.centreItem () then
+                use ring = new SKPaint(Color = goldColor.WithAlpha(byte (255f * t)), IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 2f)
+                canvas.DrawCircle(x, y, r + 5f, ring)
+            // a finger needs more than the dot
+            drawn.Add((p.Item, SKRect(x - 11f, y - 11f, x + 11f, y + 11f)))
+        let isOwn ((p: Dwaal.Press), _, _, _) = hasOwn && own.Contains p.Item
+        for d in placed do if not (isOwn d) then drawDot d (if hasOwn then 90f else 235f)
+        for d in placed do if isOwn d then drawDot d 250f
+        Dwaal.setDots drawn
+    if Dwaal.active () then
+        let t = Dwaal.gathered ()
+        let c = Dwaal.centreItem ()
+        let rectOf i = itemRect model.Camera model.HomeCamera.Zoom baseSize scene positions depthScale i
+        let centreRect = rectOf c
+        // a card in the swarm (an article, a stroming) shows its text fitted to its size, as in the side panel, and
+        // on a plate of the panel's colour: an article has no block of its own, and the wall shows through the veil
+        use plate = new SKPaint(IsAntialias = true)
+        let drawPlaced i =
+            if isCard items[i].Kind then
+                let r = rectOf i
+                plate.Color <- panelColor.WithAlpha(byte (235f * t))
+                canvas.DrawRoundRect(SKRect(r.Left - 7f, r.Top - 7f, r.Right + 7f, r.Bottom + 7f), 6f, 6f, plate)
+                drawCard canvas r items[i] 255uy true
+            else drawItem i 255uy |> ignore
+        use thread = new SKPaint(IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f)
+        for s in Dwaal.current () do
+            let r = rectOf s.Item
+            let p = Dwaal.popped s.Item
+            thread.Color <- (if s.Linked then goldColor.WithAlpha(byte (200f * p)) else paperDimColor.WithAlpha(byte (130f * p)))
+            if p > 0f then canvas.DrawLine(centreRect.MidX, centreRect.MidY, r.MidX, r.MidY, thread)
+        use wordPaint = new SKPaint(IsAntialias = true, TextSize = 13f, FakeBoldText = true, Typeface = typefaceOf sansFamily SKFontStyle.Bold)
+        use pill = new SKPaint(IsAntialias = true)
+        for s in Dwaal.current () do
+            // a satellite that has not popped out yet hides under the centre; its word waits for the last half of the pop
+            let p = Dwaal.popped s.Item
+            if p > 0f then
+                drawPlaced s.Item
+                let w8 = max 0f (min 1f (p * 2f - 1f))
+                let r = rectOf s.Item
+                let word = s.Why.ToUpperInvariant()
+                let w = wordPaint.MeasureText word + 18f
+                let box = SKRect(r.MidX - w / 2f, r.Bottom + 6f, r.MidX + w / 2f, r.Bottom + 28f)
+                pill.Color <- (if s.Linked then goldColor.WithAlpha(byte (235f * w8)) else panelColor.WithAlpha(byte (235f * w8)))
+                canvas.DrawRoundRect(box, 11f, 11f, pill)
+                wordPaint.Color <- (if s.Linked then backgroundColor.WithAlpha(byte (255f * w8)) else paperColor.WithAlpha(byte (255f * w8)))
+                drawText canvas (word, box.Left + 9f, box.Bottom - 7f, wordPaint)
+        if lifted <> Some c then
+            drawPlaced c
+            use ring = new SKPaint(Color = goldColor.WithAlpha(byte (230f * t)), IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 3f)
+            canvas.DrawRect(SKRect(centreRect.Left - 4f, centreRect.Top - 4f, centreRect.Right + 4f, centreRect.Bottom + 4f), ring)
+    if Dwaal.shown () then
+        match lifted with
+        | Some i when i < items.Count -> drawLiftedItem i false
+        | _ -> ()
 
     // ── Swarm side panel (B&G journey): the selected work LARGE with its full story, while
     //    the cloud around it re-centres on its neighbourhood — panel and swarm are one gesture ─
@@ -2682,6 +3631,26 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
                 facetRects.Add((if active then "" else name), rect)
                 cursor[row] <- rect.Right + 6f
 
+    // ── The tour's stream by name (Tour.fs): what the wall is showing, readable from across the
+    //    street; it goes once someone comes closer ─────────────────────────────────────────────
+    let titleA = Tour.titleAlpha ()
+    if titleA > 0.01f then
+        match Scene.streamModelFor scene model.LayoutName with
+        | Some sm when Tour.run >= 0 && Tour.run < sm.Runs.Length ->
+            // bottom left, across from the logo: the tour keeps the covers above it (Tour.spawnOne)
+            let x = float32 width * 0.045f
+            let poster = displaySans >= 0.5
+            use namePaint = new SKPaint(Color = paperColor.WithAlpha(byte (240f * titleA)), TextSize = float32 height * 0.065f, IsAntialias = true,
+                                        Typeface = (if poster then typefaceOf sansFamily SKFontStyle.Bold else typefaceOf serifFamily SKFontStyle.Bold))
+            use yearPaint = new SKPaint(Color = paperColor.WithAlpha(byte (200f * titleA)), TextSize = float32 height * 0.032f, IsAntialias = true,
+                                        Typeface = (if poster then typefaceOf sansFamily SKFontStyle.Normal else typefaceOf serifFamily SKFontStyle.Normal))
+            let baseline = float32 height * 0.95f - yearPaint.TextSize * 1.6f
+            drawText canvas (sm.Runs[Tour.run].Line.ToUpperInvariant(), x, baseline, namePaint)
+            match Tour.runYears items Tour.run with
+            | Some(a, b) -> drawText canvas ((if a = b then string a else $"{a} – {b}"), x + 3f, baseline + yearPaint.TextSize * 1.6f, yearPaint)
+            | None -> ()
+        | _ -> ()
+
     drawLogoBadge canvas width height
 
     // ── HUD: status line + optional help + hovered title ─────────────────────
@@ -2709,7 +3678,8 @@ let private renderCloud (model: Model) (scene: Scene) (canvas: SKCanvas) (width:
               "O                 stream order: heaviest / longest in the middle"
               "F12               save this frame as a PNG (temp\\CollectionKit-frames)"
               "J                 radar: lean / walk / joystick / hybrid"
-              "P (hold)          a visitor at the mouse: x = place along the window, y = distance (bottom = glass)"
+              "P (hold)          a visitor at the mouse: x = place along the window, y = distance (top = the glass)"
+              "I                 the tour now (--tour; any other key or a click ends it)"
               "R                 reset view"
               "T                 reload theme.json"
               "Ctrl+F            search"
